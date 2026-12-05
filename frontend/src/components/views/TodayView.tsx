@@ -125,7 +125,8 @@ export function TodayView({
                   {route.model ?? "未指定模型"}
                 </p>
                 <p className="mt-1 text-xs text-[var(--muted-foreground)]">
-                  {route.is_ollama ? "本地 Ollama" : "云端 OpenAI 兼容接口"}
+                  服务商：{route.provider ?? "未指定"} ·{" "}
+                  {route.is_ollama ? "本地 Ollama" : "云端接口"}
                 </p>
               </div>
             ))}

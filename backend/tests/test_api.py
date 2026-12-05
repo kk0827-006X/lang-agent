@@ -38,6 +38,7 @@ def test_local_auth_cookie_and_bearer_access(tmp_path: Path) -> None:
         assert health_data["database"]["fts5"] is True
         assert health_data["packs_count"] == 2
         assert health_data["plugins_count"] >= 1
+        assert "provider" in health_data["llm_routes"]["fast"]
         assert "api_key" not in str(health_data)
 
         packs_res = client.get("/api/v1/packs")

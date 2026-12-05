@@ -1,4 +1,7 @@
+// [导读] 前端与本地 FastAPI 后端通信的统一请求封装，自动携带同源会话 Cookie
+
 export interface LlmRouteStatus {
+  provider: string | null;
   model: string | null;
   is_ollama: boolean;
   configured: boolean;
@@ -61,6 +64,7 @@ export interface PluginsResponse {
   plugins: PluginInfo[];
 }
 
+// [约束] 统一开启 credentials: "include" 并对非 2xx 响应直接抛错，不做静默伪数据兜底
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     credentials: "include",

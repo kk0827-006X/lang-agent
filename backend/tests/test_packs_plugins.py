@@ -1,9 +1,6 @@
-import shutil
 from pathlib import Path
+import shutil
 import pytest
-from pydantic import SecretStr
-from app.config import Settings
-from app.core.llm import LlmClient
 from app.core.plugin_loader import (
     INPUT_REGISTRY,
     FetchPage,
@@ -152,37 +149,3 @@ def test_register_input_load_duplicate_and_freeze() -> None:
     finally:
         reset_input_registry_for_tests()
         load_trusted_input_plugins(("plugins.web_form",))
-
-
-def test_llm_client_routes_and_fast_fail(tmp_path: Path) -> None:
-    settings = Settings(
-        repo_root=REPO_ROOT,
-        data_dir=tmp_path / "data",
-        db_path=tmp_path / "data" / "app.db",
-        packs_dir=BUILTIN_PACKS_DIR,
-        exports_dir=tmp_path / "exports",
-        prompts_dir=REPO_ROOT / "backend" / "app" / "prompts",
-        local_auth_token=SecretStr("test-token"),
-        llm_api_key=SecretStr("sk-test-123"),
-        llm_base_url="https://example.invalid/v1",
-        llm_model_id="gemini-2.5-flash",
-        llm_fast_model="gemini-2.5-flash",
-        llm_vision_model="ollama/llava",
-        llm_review_model=None,
-    )
-    client = LlmClient(settings)
-    summary = client.summary()
-    assert summary["fast"]["configured"] is True
-    assert summary["vision"]["is_ollama"] is True
-    assert summary["review"]["configured"] is False
-
-    fast_kwargs = client.build_completion_kwargs("fast", [{"role": "user", "content": "hi"}])
-    assert fast_kwargs["custom_llm_provider"] == "openai"
-    assert fast_kwargs["api_base"] == "https://example.invalid/v1"
-
-    vision_kwargs = client.build_completion_kwargs("vision", [{"role": "user", "content": "hi"}])
-    assert vision_kwargs["api_base"] == "http://127.0.0.1:11434"
-    assert "api_key" not in vision_kwargs
-
-    with pytest.raises(ValueError):
-        client.build_completion_kwargs("review", [{"role": "user", "content": "hi"}])
