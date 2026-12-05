@@ -1,0 +1,51 @@
+schema_version: "1.0"
+id: "en_coffee_order_01"
+language_key: "en"
+title: "精品咖啡馆点单与定制"
+cefr_range:
+  - "A2"
+  - "B1"
+max_rounds: 6
+persona:
+  role: "精品咖啡馆咖啡师"
+  tone: "轻松友好、使用地道美式点单表达"
+  forbid_rules:
+    - "禁止在对话中途用中文或语法术语点评"
+    - "禁止偏离咖啡点单与取餐流程"
+stages:
+  - id: "greet_and_drink"
+    name: "点单饮品与杯型"
+    goal: "点出饮品名称、冷热和杯型"
+    max_stage_turns: 2
+    actor_instruction: "友好询问对方想喝什么以及需要冰饮还是热饮。"
+    exit_criteria:
+      type: "intent_expressed"
+      intent_id: "order_drink"
+      min_stage_turns: 1
+  - id: "customize_milk_and_sweetness"
+    name: "调整奶类与甜度"
+    goal: "说明奶类替换、少糖或额外浓缩要求"
+    max_stage_turns: 2
+    actor_instruction: "询问是否需要燕麦奶、去糖或打包外带。"
+    exit_criteria:
+      type: "target_used"
+      min_hits: 1
+      min_stage_turns: 1
+  - id: "pickup_and_wrap"
+    name: "确认堂食外带与取餐"
+    goal: "确认堂食或外带，并礼貌结束点单"
+    max_stage_turns: 2
+    actor_instruction: "确认名字或取餐台位置，自然收尾。"
+    exit_criteria:
+      type: "intent_expressed"
+      intent_id: "confirm_pickup"
+      min_stage_turns: 1
+fallback_vocab:
+  - term: "for here or to go"
+    sense_key: "dining_option"
+    card_type: "phrase"
+    meaning_native: "堂食还是外带"
+  - term: "go light on"
+    sense_key: "reduce_amount"
+    card_type: "collocation"
+    meaning_native: "少放一点（糖/冰等）"

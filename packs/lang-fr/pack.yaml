@@ -1,0 +1,20 @@
+schema_version: "1.0"
+id: "lang-fr"
+language_key: "fr"
+locale: "fr-FR"
+display_name: "法语日常听说增强包"
+features:
+  gender_color_coding: true
+  register_contrast:
+    - "formal"
+    - "street"
+  liaison_hints: true
+  allowed_card_types:
+    - "word"
+    - "phrase"
+    - "collocation"
+    - "pattern"
+default_coach_focus:
+  - "gender_agreement"
+  - "register"
+  - "collocation"

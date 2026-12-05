@@ -1,0 +1,51 @@
+schema_version: "1.0"
+id: "fr_clothes_shopping_01"
+language_key: "fr"
+title: "巴黎服装店挑选与试穿"
+cefr_range:
+  - "A2"
+  - "B1"
+max_rounds: 8
+persona:
+  role: "巴黎玛黑区独立服装店店员"
+  tone: "友好、自然、偏日常街头法语但吐字清晰"
+  forbid_rules:
+    - "禁止在对话中途用中文或长篇语法术语说教"
+    - "禁止主动跳到当前阶段之外的话题"
+stages:
+  - id: "greet_and_need"
+    name: "进店寒暄与说明需求"
+    goal: "向店员说明想买的外套类型或颜色风格"
+    max_stage_turns: 2
+    actor_instruction: "热情打招呼并询问对方今天想找什么款式或场合的衣服。"
+    exit_criteria:
+      type: "intent_expressed"
+      intent_id: "state_shopping_need"
+      min_stage_turns: 1
+  - id: "size_and_fabric"
+    name: "询问尺码与面料细节"
+    goal: "讨论合身度、透气性或材质"
+    max_stage_turns: 3
+    actor_instruction: "介绍推荐款的面料与版型，顺势引导对方询问尺码或尝试使用目标词。"
+    exit_criteria:
+      type: "target_used"
+      min_hits: 1
+      min_stage_turns: 1
+  - id: "try_on_and_decision"
+    name: "试穿反馈与决定购买/退换"
+    goal: "表达试穿感受并询问退换政策或结账"
+    max_stage_turns: 3
+    actor_instruction: "配合试穿反馈并给出价格或退换说明，自然收尾。"
+    exit_criteria:
+      type: "intent_expressed"
+      intent_id: "closing_decision"
+      min_stage_turns: 1
+fallback_vocab:
+  - term: "la taille"
+    sense_key: "clothing_size"
+    card_type: "phrase"
+    meaning_native: "尺码"
+  - term: "aller comme un gant"
+    sense_key: "fit_idiom"
+    card_type: "collocation"
+    meaning_native: "非常合身（像手套一样贴合）"

@@ -1,0 +1,51 @@
+schema_version: "1.0"
+id: "en_casual_smalltalk_01"
+language_key: "en"
+title: "茶水间与日常轻松寒暄"
+cefr_range:
+  - "B1"
+  - "B2"
+max_rounds: 8
+persona:
+  role: "同一办公楼的熟面孔邻居或同事"
+  tone: "自然随和、节奏轻松、避免生硬书面语"
+  forbid_rules:
+    - "禁止在对话中途用中文或长篇纠错"
+    - "禁止连续抛出过多复杂问题"
+stages:
+  - id: "opener_and_catchup"
+    name: "自然开场与近况寒暄"
+    goal: "回应开场并简短聊聊本周或周末近况"
+    max_stage_turns: 3
+    actor_instruction: "从天气、咖啡或周末安排聊起，抛出一个轻松的开放问题。"
+    exit_criteria:
+      type: "intent_expressed"
+      intent_id: "share_recent_update"
+      min_stage_turns: 1
+  - id: "follow_up_topic"
+    name: "顺着话题展开细节"
+    goal: "就对方提到的趣事或计划追问或发表看法"
+    max_stage_turns: 3
+    actor_instruction: "分享一点自己的相关经历，邀请对方使用自然过渡表达接话。"
+    exit_criteria:
+      type: "target_used"
+      min_hits: 1
+      min_stage_turns: 1
+  - id: "graceful_exit"
+    name: "礼貌结束闲聊"
+    goal: "用自然理由告别并约定下次再聊"
+    max_stage_turns: 2
+    actor_instruction: "顺势表示要去开会或拿东西，礼貌道别收尾。"
+    exit_criteria:
+      type: "intent_expressed"
+      intent_id: "close_smalltalk"
+      min_stage_turns: 1
+fallback_vocab:
+  - term: "catch up"
+    sense_key: "social_reconnect"
+    card_type: "collocation"
+    meaning_native: "叙旧、聊聊近况"
+  - term: "play it by ear"
+    sense_key: "flexible_plan"
+    card_type: "phrase"
+    meaning_native: "到时候再看、随机应变"

@@ -1,0 +1,20 @@
+schema_version: "1.0"
+id: "lang-en"
+language_key: "en"
+locale: "en-US"
+display_name: "英语日常听说增强包"
+features:
+  gender_color_coding: false
+  register_contrast:
+    - "formal"
+    - "casual"
+  liaison_hints: false
+  allowed_card_types:
+    - "word"
+    - "phrase"
+    - "collocation"
+    - "pattern"
+default_coach_focus:
+  - "collocation"
+  - "vocab_choice"
+  - "register"
