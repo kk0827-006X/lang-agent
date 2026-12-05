@@ -28,6 +28,7 @@ def utc_now_us() -> int:
     return datetime_to_us(datetime.now(UTC))
 
 
+# [导读] 为新建词卡生成初始 FSRS 记忆状态，并同步投影下次复习时间
 def create_initial_card_state(
     card_pk: int,
     now: datetime | None = None,
@@ -43,6 +44,7 @@ def create_initial_card_state(
     return card.to_json(), datetime_to_us(card.due)
 
 
+# [导读] FSRS 复习调度核心：根据用户评分（1-4）计算下次复习间隔与记忆状态快照
 def schedule_card_review(
     fsrs_card_json: str,
     rating_value: int,
@@ -78,6 +80,7 @@ def schedule_card_review(
     )
 
 
+# [约束] py-fsrs 新卡默认就是 Learning，前端展示的 New 状态必须由未复习过派生
 def derive_ui_state(
     fsrs_card_json: str,
     last_review_at_us: int | None,

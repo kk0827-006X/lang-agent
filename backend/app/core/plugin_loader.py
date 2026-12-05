@@ -73,6 +73,7 @@ def _check_depth(value: Any, file_path: Path, current_depth: int = 1) -> None:
             _check_depth(item, file_path, current_depth + 1)
 
 
+# [导读] 第一关安全 YAML 加载器：限制体积与嵌套深度，禁用锚点、别名、重复键和自定义标签
 def load_safe_yaml(file_path: Path) -> dict[str, Any]:
     raw_bytes = file_path.read_bytes()
     if len(raw_bytes) > MAX_YAML_BYTES:
@@ -109,6 +110,7 @@ def _format_pydantic_error(file_path: Path, exc: ValidationError) -> PackValidat
     return PackValidationError(file_path, loc, first["msg"])
 
 
+# [导读] 第三关语义校验：确保剧本阶段、轮次预算与兜底词汇在逻辑上自洽
 def _validate_scenario_semantics(
     scenario: ScenarioManifest,
     pack: PackManifest,
@@ -229,6 +231,7 @@ def _load_single_pack(pack_dir: Path) -> LoadedPack:
     )
 
 
+# [导读] 语种包总装载入口：串联三关校验，核心包异常立即失败，扩展包异常隔离禁用
 def load_packs(
     packs_dir: Path,
     core_pack_ids: tuple[str, ...] = ("lang-en", "lang-fr"),
@@ -303,6 +306,7 @@ class PluginContext:
     plugin_config: dict[str, Any]
 
 
+# [导读] 外部数据源插件统一协议，所有输入插件（表单、早报、视频）都实现这一接口
 @runtime_checkable
 class InputPlugin(Protocol):
     protocol_version: str
@@ -351,6 +355,7 @@ def reset_input_registry_for_tests() -> None:
     _INPUT_REGISTRY_FROZEN = False
 
 
+# [约束] 启动阶段导入受信内置插件后立即冻结注册表，禁止运行期动态挂载未知插件
 def load_trusted_input_plugins(module_paths: tuple[str, ...]) -> dict[str, InputPlugin]:
     if _INPUT_REGISTRY_FROZEN:
         return dict(INPUT_REGISTRY)

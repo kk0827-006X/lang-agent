@@ -5,11 +5,12 @@ def escape_fts5_query(raw_query: str) -> str:
     tokens = [token for token in raw_query.strip().split() if token]
     if not tokens:
         return ""
-    # 按词拆解并转义双引号，避免用户输入直接拼接进 FTS5 MATCH 语法
+    # [约束] 按词拆解并转义双引号，避免用户输入直接拼接进 FTS5 MATCH 语法
     quoted = [f'"{token.replace(chr(34), chr(34) * 2)}"' for token in tokens]
     return " ".join(quoted)
 
 
+# [导读] 词库全文检索：结合去重音 FTS5 匹配与中文子串兜底，按学习者画像隔离查询
 def search_vocab_cards(
     conn: sqlite3.Connection,
     profile_id: str,

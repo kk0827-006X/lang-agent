@@ -1,6 +1,7 @@
 from app.core.plugin_loader import FetchPage, PluginContext, register_input
 
 
+# [导读] 桌面网页图文表单输入源占位插件，注册进 INPUT_REGISTRY 作为一期的标准输入标识
 @register_input
 class WebFormInputPlugin:
     protocol_version = "1.0"

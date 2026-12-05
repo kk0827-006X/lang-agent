@@ -9,6 +9,7 @@ from sqlmodel import create_engine
 SCHEMA_PATH = Path(__file__).resolve().with_name("schema.sql")
 
 
+# [约束] 每条 SQLite 连接必须开启 WAL、外键约束和写锁等待，避免并发读写冲突
 def configure_sqlite_connection(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -16,6 +17,7 @@ def configure_sqlite_connection(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA synchronous = NORMAL;")
 
 
+# [导读] 启动能力自检：实测当前 SQLite 是否支持 STRICT 表与 FTS5，不支持直接报错退出
 def check_sqlite_capabilities(conn: sqlite3.Connection) -> dict[str, object]:
     try:
         conn.execute("CREATE TEMP TABLE _strict_probe (id TEXT PRIMARY KEY NOT NULL) STRICT;")
@@ -43,7 +45,7 @@ def check_sqlite_capabilities(conn: sqlite3.Connection) -> dict[str, object]:
 @contextmanager
 def open_sqlite_connection(db_path: Path) -> Iterator[sqlite3.Connection]:
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    # 使用 isolation_level=None 手动控制 BEGIN IMMEDIATE 短事务
+    # [约束] 使用 isolation_level=None 手动控制 BEGIN IMMEDIATE 短事务，严禁跨 await 持有事务
     conn = sqlite3.connect(db_path, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
@@ -80,6 +82,7 @@ def create_sqlmodel_engine(db_path: Path) -> Engine:
     return engine
 
 
+# [导读] 数据库初始化入口：校验底层能力并执行 schema.sql 创建 12 张主表和全文索引
 def init_database(db_path: Path) -> dict[str, object]:
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     with open_sqlite_connection(db_path) as conn:

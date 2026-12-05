@@ -32,6 +32,7 @@ class PackFeatures(BaseModel):
     allowed_card_types: list[CardType] = Field(min_length=1)
 
 
+# [导读] 语种包（pack.yaml）严格结构模型，声明语种特性开关与默认纠错重点
 class PackManifest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -101,6 +102,7 @@ class FallbackVocabItem(BaseModel):
     meaning_native: str = Field(min_length=1)
 
 
+# [导读] 受控口语情景剧本（scenarios/*.yaml）校验模型，限制轮次上限、阶段和退出条件
 class ScenarioManifest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 

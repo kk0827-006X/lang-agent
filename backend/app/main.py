@@ -32,6 +32,7 @@ def _get_settings(request: Request) -> Settings:
     return request.app.state.settings
 
 
+# [导读] 本地会话鉴权依赖：校验浏览器同源 Cookie 或请求头 Bearer 令牌
 def require_local_auth(
     request: Request,
     settings: Settings = Depends(_get_settings),
@@ -50,6 +51,7 @@ def require_local_auth(
     raise HTTPException(status_code=401, detail="未提供有效的本地会话凭证")
 
 
+# [导读] FastAPI 应用工厂：在启动阶段装配数据库、语种包、输入插件和模型路由客户端
 def create_app(settings: Settings | None = None) -> FastAPI:
     resolved_settings = settings if settings is not None else load_settings()
 
@@ -79,6 +81,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = resolved_settings
 
+    # [约束] 仅放行本地回环 Host 与白名单 Origin，防止网页跨站请求本地 Agent 接口
     @app.middleware("http")
     async def verify_loopback_origin(
         request: Request,
