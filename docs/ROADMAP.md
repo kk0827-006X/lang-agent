@@ -33,7 +33,7 @@ flowchart TD
         G4["可视化记忆面板与配置"]
     end
 
-    subgraph Core["FastAPI 微内核 (Python 3.12+)"]
+    subgraph Core["FastAPI 微内核 (Python 3.13.13)"]
         API["REST 与 WebSocket 接口层"]
         LLM["LiteLLM 统一模型路由"]
         FSM["自研轻量双轨口语状态机"]
@@ -71,13 +71,13 @@ flowchart TD
 
 | 层级 | 技术选型 | 选型原因与职责 |
 | :--- | :--- | :--- |
-| **后端与编排** | **Python 3.12+ / FastAPI / Pydantic** | AI 生态与语音/字幕库完善；开发快、类型校验严谨 |
+| **后端与编排** | **Python 3.13.13 / FastAPI / Pydantic** | AI 生态与语音/字幕库完善；开发快、类型校验严谨 |
 | **模型统一路由** | **LiteLLM** | 一套接口无缝切换 OpenAI / Gemini / DeepSeek / Claude / 本地 Ollama；支持按场景分级路由（快模型聊天、多模态识图、强模型复盘）与 Token 计费统计 |
 | **口语边界控制** | **自研轻量异步状态机（< 200 行）** | 用 Python `Enum + Pydantic` 死死管住关卡推进、目标词打卡与轮次上限，代码 100% 透明可控，不绑死重型框架 |
 | **遗忘曲线** | **`fsrs` Python 库** | 现代 FSRS 算法精确调度复习间隔，避免靠大模型凭感觉记复习时间 |
 | **定时任务** | **APScheduler（Phase 2 引入）** | 进程内轻量调度，支撑每日定时早报与每周记忆反思，免运维 Redis/Celery |
-| **存储与检索** | **SQLite（WAL + FTS5）+ SQLModel** | 单文件零运维，WAL 模式防并发写锁库，内置 FTS5 满足个人词库与情景全文检索；Markdown 仅作单向导出 |
-| **前端 GUI** | **React + TypeScript + Vite + Tailwind + shadcn/ui** | 桌面 Web 优先，做 Notion 风界面与 WebSocket 音频流交互高效；后期可用 Tauri 打包为本地桌面端 |
+| **存储与检索** | **SQLite 3.50.4（WAL + FTS5）+ SQLModel** | 单文件零运维，WAL 模式防并发写锁库，内置 FTS5 满足个人词库与情景全文检索；Markdown 仅作单向导出 |
+| **前端 GUI** | **React + TypeScript + Vite + Tailwind + shadcn/ui（Node.js 26.12 / npm 12.3）** | 桌面 Web 优先，做 Notion 风界面与 WebSocket 音频流交互高效；后期可用 Tauri 打包为本地桌面端 |
 | **语音链路** | **浏览器录音 → Groq Whisper / Deepgram (STT) → 快模型流式输出 + 首句标点触发流式 TTS（OpenAI TTS / 本地 Kokoro TTS）** | 目标端到端首音延迟 **≤ 1.5s**；前台流式对话，后台异步并行跑 Coach 评估、状态推进与下轮救场提示生成；避开非官方 Edge-TTS 403 风险 |
 | **插件体系** | **`packs/` YAML 目录 + `@register_input` 装饰器** | 一期用 < 100 行 Python `Protocol` 胶水实现模块化单体，既有自由扩展乐趣又零框架债务 |
 

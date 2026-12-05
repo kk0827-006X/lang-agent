@@ -36,7 +36,7 @@ Codex 重点指出了初版设计在并发控制、SQLite 底层特性、状态�
   PRAGMA busy_timeout = 5000;
   PRAGMA synchronous = NORMAL;
   ```
-* **启动自检**：校验 **Python `sqlite3` 实际链接的 SQLite 版本**（建议 `>= 3.51.3` 以包含 WAL-reset 修复）及 FTS5 编译支持；备份使用 SQLite Backup API，严禁运行时直接拷贝主库文件。
+* **启动自检**：以本机环境（Python 3.13.13 链接 SQLite 3.50.4）为准，启动时强制校验 `STRICT` 表与 `FTS5` 编译支持（不支持则直接报错退出）；备份使用 SQLite Backup API，严禁运行时直接拷贝主库文件。
 * **时间与冲突策略**：所有时间字段统一存储 **UTC epoch 微秒整数（`*_us INTEGER`）**；顺序判定与并发防冲突依赖 `version`、`round_seq` 与 `stage_epoch`，不依赖时间戳比较。
 * **事务边界**：LLM 调用、文件 I/O、网络请求严禁放进 SQLite 写事务内；读-改-写使用短 `BEGIN IMMEDIATE` 事务或 `version` 条件更新（冲突时有限重试），绝不跨 `await` 共用 `SQLModel Session`。
 
