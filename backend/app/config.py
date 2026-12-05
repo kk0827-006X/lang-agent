@@ -3,16 +3,12 @@ import secrets
 from pathlib import Path
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-
-_PROVIDER_KEY_ENVS: dict[str, tuple[str, ...]] = {
-    "openai": ("OPENAI_API_KEY",),
-    "deepseek": ("DEEPSEEK_API_KEY",),
-    "gemini": ("GEMINI_API_KEY",),
-    "anthropic": ("ANTHROPIC_API_KEY",),
-    "openrouter": ("OPENROUTER_API_KEY",),
-    "siliconflow": ("SILICONFLOW_API_KEY",),
-    "qwen": ("DASHSCOPE_API_KEY", "QWEN_API_KEY"),
-}
+from app.core.providers import (
+    detect_provider,
+    infer_provider_from_base_url,
+    infer_provider_from_model,
+    resolve_provider_env,
+)
 
 
 def _clean_str(value: str | None) -> str | None:
@@ -25,25 +21,6 @@ def _clean_str(value: str | None) -> str | None:
 def _clean_lower(value: str | None) -> str | None:
     cleaned = _clean_str(value)
     return cleaned.lower() if cleaned is not None else None
-
-
-def _infer_provider_from_model(model: str | None, *, ollama_only: bool = False) -> str | None:
-    if not model or "/" not in model:
-        return None
-    prefix = model.split("/", 1)[0].strip().lower()
-    if prefix in ("ollama", "ollama_chat"):
-        return "ollama"
-    if not ollama_only and prefix in _PROVIDER_KEY_ENVS:
-        return prefix
-    return None
-
-
-def _first_non_empty(env: dict[str, str], keys: tuple[str, ...]) -> str | None:
-    for key in keys:
-        value = _clean_str(env.get(key))
-        if value is not None:
-            return value
-    return None
 
 
 # [导读] 按“进程环境变量 > 当前仓库 .env > 上级目录 ../.env”合并配置，避免泄露或重复填写密钥
@@ -117,36 +94,37 @@ def _resolve_tier_config(
 ) -> LlmTierConfig:
     explicit_provider = _clean_lower(env.get(f"LLM_{tier_key}_PROVIDER"))
     explicit_model = _clean_str(env.get(f"LLM_{tier_key}_MODEL"))
+    explicit_base_url = _clean_str(env.get(f"LLM_{tier_key}_BASE_URL"))
     model = explicit_model or default_model_id
 
     if explicit_provider is not None:
         provider: str | None = explicit_provider
+    elif (ollama_inferred := infer_provider_from_model(explicit_model, ollama_only=True)) is not None:
+        provider = ollama_inferred
+    elif (url_inferred := infer_provider_from_base_url(explicit_base_url)) is not None:
+        provider = url_inferred
+    elif default_provider is not None:
+        provider = default_provider
+    elif explicit_model is not None:
+        provider = detect_provider(env, model=explicit_model, allow_single_key_inference=True)
     else:
-        ollama_inferred = _infer_provider_from_model(explicit_model, ollama_only=True)
-        provider = ollama_inferred or default_provider or _infer_provider_from_model(model)
+        provider = None
 
-    # [约束] 仅当该档位仍使用默认服务商时才继承通用 LLM_API_KEY / LLM_BASE_URL，防止跨服务商误传密钥
+    # [约束] 仅当该档位仍归属默认服务商且未覆盖地址时才允许继承通用密钥，防止跨服务商误传
     uses_default_provider = (
         provider == default_provider
         and (explicit_provider is None or explicit_provider == default_provider)
+        and explicit_base_url is None
     )
-
-    provider_env_keys = _PROVIDER_KEY_ENVS.get(provider, ()) if provider else ()
-    raw_api_key = (
-        _clean_str(env.get(f"LLM_{tier_key}_API_KEY"))
-        or _first_non_empty(env, provider_env_keys)
-        or (default_api_key if uses_default_provider else None)
+    raw_api_key, base_url = resolve_provider_env(
+        provider,
+        env,
+        tier_key=tier_key,
+        uses_default_provider=uses_default_provider,
+        default_api_key=default_api_key,
+        default_base_url=default_base_url,
+        ollama_api_base=ollama_api_base,
     )
-
-    explicit_base_url = _clean_str(env.get(f"LLM_{tier_key}_BASE_URL"))
-    if explicit_base_url is not None:
-        base_url: str | None = explicit_base_url
-    elif provider == "ollama":
-        base_url = ollama_api_base
-    elif uses_default_provider and default_base_url is not None:
-        base_url = default_base_url
-    else:
-        base_url = None
 
     return LlmTierConfig(
         provider=provider,
@@ -193,10 +171,12 @@ def load_settings(
     llm_model_id = _clean_str(env.get("LLM_MODEL_ID"))
     ollama_api_base = _clean_str(env.get("OLLAMA_API_BASE")) or "http://127.0.0.1:11434"
 
-    default_provider = (
-        _clean_lower(env.get("LLM_PROVIDER"))
-        or _infer_provider_from_model(llm_model_id)
-        or ("custom" if llm_base_url else None)
+    default_provider = detect_provider(
+        env,
+        explicit_provider=env.get("LLM_PROVIDER"),
+        model=llm_model_id,
+        base_url=llm_base_url,
+        allow_single_key_inference=True,
     )
 
     llm_fast = _resolve_tier_config(

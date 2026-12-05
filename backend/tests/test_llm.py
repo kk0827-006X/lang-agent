@@ -2,7 +2,8 @@ from pathlib import Path
 import litellm
 import pytest
 from app.config import load_settings
-from app.core.llm import PROVIDER_PRESETS, LlmClient
+from app.core.llm import LlmClient
+from app.core.providers import PROVIDER_PRESETS
 
 _ENV_VARS_TO_CLEAR = (
     "LLM_PROVIDER",
@@ -220,3 +221,103 @@ def test_all_provider_presets_resolve_with_litellm(
         assert resolved_model == kwargs["model"]
         assert resolved_provider == PROVIDER_PRESETS[provider_name].litellm_provider
         assert resolved_base == kwargs.get("api_base")
+
+
+@pytest.mark.parametrize(
+    ("base_url", "model", "key_env", "expected_provider"),
+    [
+        ("https://api.deepseek.com/v1", "deepseek-chat", "DEEPSEEK_API_KEY", "deepseek"),
+        ("https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4", "OPENROUTER_API_KEY", "openrouter"),
+        ("https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-72B-Instruct", "SILICONFLOW_API_KEY", "siliconflow"),
+        ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "DASHSCOPE_API_KEY", "qwen"),
+        ("http://127.0.0.1:11434", "qwen2.5:14b", None, "ollama"),
+        ("https://relay.example.invalid/v1", "gpt-4o-mini", "LLM_API_KEY", "custom"),
+    ],
+)
+def test_auto_detect_provider_from_base_url(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    base_url: str,
+    model: str,
+    key_env: str | None,
+    expected_provider: str,
+) -> None:
+    _clear_llm_env(monkeypatch)
+    lines = [
+        f"LLM_BASE_URL={base_url}",
+        f"LLM_MODEL_ID={model}",
+    ]
+    if key_env is not None:
+        lines.append(f"{key_env}=sk-url-detect")
+
+    repo_root = _make_repo(tmp_path / expected_provider, "\n".join(lines))
+    settings = load_settings(repo_root=repo_root, local_auth_token="tok")
+    client = LlmClient(settings)
+    summary = client.summary()
+
+    assert summary["fast"]["provider"] == expected_provider
+    assert summary["fast"]["configured"] is True
+    kwargs = client.build_completion_kwargs("fast", [{"role": "user", "content": "hi"}])
+    assert kwargs["custom_llm_provider"] == PROVIDER_PRESETS[expected_provider].litellm_provider
+
+
+def test_per_tier_base_url_detects_provider_and_loads_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_llm_env(monkeypatch)
+    repo_root = _make_repo(
+        tmp_path,
+        """
+LLM_PROVIDER=deepseek
+LLM_MODEL_ID=deepseek-chat
+DEEPSEEK_API_KEY=sk-ds
+
+LLM_VISION_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+LLM_VISION_MODEL=gemini-2.5-flash
+GEMINI_API_KEY=sk-gem-from-url
+""".strip(),
+    )
+    settings = load_settings(repo_root=repo_root, local_auth_token="tok")
+    client = LlmClient(settings)
+    summary = client.summary()
+
+    assert summary["fast"]["provider"] == "deepseek"
+    assert summary["vision"]["provider"] == "gemini"
+    assert summary["vision"]["configured"] is True
+
+    vision_kwargs = client.build_completion_kwargs("vision", [{"role": "user", "content": "hi"}])
+    assert vision_kwargs["custom_llm_provider"] == "gemini"
+    assert vision_kwargs["api_key"] == "sk-gem-from-url"
+    assert vision_kwargs["api_base"] == "https://generativelanguage.googleapis.com/v1beta"
+
+
+def test_single_key_auto_detect_and_multi_key_conflict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_llm_env(monkeypatch)
+    single_repo = _make_repo(
+        tmp_path / "single",
+        """
+LLM_MODEL_ID=deepseek-chat
+DEEPSEEK_API_KEY=sk-only-ds
+""".strip(),
+    )
+    settings = load_settings(repo_root=single_repo, local_auth_token="tok")
+    client = LlmClient(settings)
+    assert client.summary()["fast"]["provider"] == "deepseek"
+    kwargs = client.build_completion_kwargs("fast", [{"role": "user", "content": "hi"}])
+    assert kwargs["api_base"] == "https://api.deepseek.com"
+    assert kwargs["api_key"] == "sk-only-ds"
+
+    conflict_repo = _make_repo(
+        tmp_path / "conflict",
+        """
+LLM_MODEL_ID=deepseek-chat
+DEEPSEEK_API_KEY=sk-ds
+GEMINI_API_KEY=sk-gem
+""".strip(),
+    )
+    with pytest.raises(ValueError, match="检测到多个服务商密钥"):
+        load_settings(repo_root=conflict_repo, local_auth_token="tok")
