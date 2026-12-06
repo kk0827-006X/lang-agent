@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Lang-Agent Phase 1 FastAPI backend"
 requires-python = ">=3.13"
 dependencies = [
+    "anyio>=4",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.34",
     "pydantic>=2.10",
@@ -14,6 +15,7 @@ dependencies = [
     "jinja2>=3.1",
     "python-dotenv>=1.0",
     "python-multipart>=0.0.20",
+    "pillow>=11.0",
 ]
 
 [dependency-groups]
@@ -25,3 +27,7 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+addopts = "-m 'not live_llm'"
+markers = [
+    "live_llm: opt-in tests that call the configured real LLM endpoint",
+]
