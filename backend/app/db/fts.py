@@ -17,6 +17,9 @@ def search_vocab_cards(
     query: str,
     limit: int = 50,
 ) -> list[dict[str, object]]:
+    if not 1 <= limit <= 200:
+        raise ValueError("limit 必须在 1 到 200 之间")
+
     raw_q = query.strip()
     fts_q = escape_fts5_query(raw_q)
     if not fts_q:

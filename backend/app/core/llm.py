@@ -1,9 +1,13 @@
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Literal
-import litellm
+
 from app.config import LlmTierConfig, Settings
-from app.core.providers import get_provider_preset, normalize_model_for_preset
+from app.core.providers import (
+    api_key_envs_for_base_url,
+    get_provider_preset,
+    normalize_model_for_preset,
+)
 
 ModelTier = Literal["fast", "vision", "review"]
 
@@ -85,20 +89,23 @@ class LlmClient:
         if preset.name == "custom" and not route.api_base:
             raise ValueError(f"{tier} 档位使用 custom 服务商时必须配置 base_url")
         if preset.requires_api_key and tier_cfg.api_key is None:
-            hint_envs = " / ".join((f"LLM_{tier.upper()}_API_KEY", *preset.api_key_envs))
+            provider_key_envs = api_key_envs_for_base_url(preset, route.api_base)
+            hint_envs = " / ".join((f"LLM_{tier.upper()}_API_KEY", *provider_key_envs))
             raise ValueError(
                 f"{tier} 档位服务商 {preset.name} 缺少 API Key，请在 .env 中配置 {hint_envs}"
             )
 
-        # [约束] 显式传入 custom_llm_provider，避免用户切换模型名格式时 LiteLLM 自动推断出错
+        if not route.api_base:
+            raise ValueError(f"{tier} 档位缺少有效接口地址（api_base）")
+
+        # [约束] 显式传入 custom_llm_provider 与 api_base，避免 LiteLLM 自动推断或读取未校验环境变量
         kwargs: dict[str, Any] = {
             "model": normalize_model_for_preset(route.model, preset),
             "custom_llm_provider": preset.litellm_provider,
+            "api_base": route.api_base,
             "messages": messages,
             "stream": stream,
         }
-        if route.api_base:
-            kwargs["api_base"] = route.api_base
         if preset.requires_api_key and tier_cfg.api_key is not None:
             kwargs["api_key"] = tier_cfg.api_key.get_secret_value()
         if response_format is not None:
@@ -122,7 +129,10 @@ class LlmClient:
             response_format=response_format,
             temperature=temperature,
         )
-        return await litellm.acompletion(**kwargs)
+        # [约束] 首次实际调用模型时才导入 LiteLLM，避免导入应用时触发它的 .env 加载。
+        from litellm import acompletion
+
+        return await acompletion(**kwargs)
 
     async def stream(
         self,
@@ -137,6 +147,8 @@ class LlmClient:
             stream=True,
             temperature=temperature,
         )
-        response = await litellm.acompletion(**kwargs)
+        from litellm import acompletion
+
+        response = await acompletion(**kwargs)
         async for chunk in response:
             yield chunk

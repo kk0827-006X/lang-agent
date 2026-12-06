@@ -1,6 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 
 def _clean_str(value: str | None) -> str | None:
@@ -23,7 +23,6 @@ class ProviderPreset:
     api_key_envs: tuple[str, ...]
     base_url_hosts: tuple[str, ...] = ()
     requires_api_key: bool = True
-    openai_compatible: bool = False
 
 
 # [导读] 服务商预设注册表：作为唯一真相源，集中定义厂商协议、默认地址、域名特征和密钥环境变量
@@ -31,10 +30,9 @@ PROVIDER_PRESETS: dict[str, ProviderPreset] = {
     "openai": ProviderPreset(
         name="openai",
         litellm_provider="openai",
-        default_base_url=None,
+        default_base_url="https://api.openai.com/v1",
         api_key_envs=("OPENAI_API_KEY",),
         base_url_hosts=("api.openai.com",),
-        openai_compatible=True,
     ),
     "deepseek": ProviderPreset(
         name="deepseek",
@@ -42,19 +40,18 @@ PROVIDER_PRESETS: dict[str, ProviderPreset] = {
         default_base_url="https://api.deepseek.com",
         api_key_envs=("DEEPSEEK_API_KEY",),
         base_url_hosts=("api.deepseek.com",),
-        openai_compatible=True,
     ),
     "gemini": ProviderPreset(
         name="gemini",
         litellm_provider="gemini",
-        default_base_url=None,
+        default_base_url="https://generativelanguage.googleapis.com",
         api_key_envs=("GEMINI_API_KEY",),
         base_url_hosts=("generativelanguage.googleapis.com",),
     ),
     "anthropic": ProviderPreset(
         name="anthropic",
         litellm_provider="anthropic",
-        default_base_url=None,
+        default_base_url="https://api.anthropic.com",
         api_key_envs=("ANTHROPIC_API_KEY",),
         base_url_hosts=("api.anthropic.com",),
     ),
@@ -64,7 +61,6 @@ PROVIDER_PRESETS: dict[str, ProviderPreset] = {
         default_base_url="https://openrouter.ai/api/v1",
         api_key_envs=("OPENROUTER_API_KEY",),
         base_url_hosts=("openrouter.ai",),
-        openai_compatible=True,
     ),
     "siliconflow": ProviderPreset(
         name="siliconflow",
@@ -72,7 +68,6 @@ PROVIDER_PRESETS: dict[str, ProviderPreset] = {
         default_base_url="https://api.siliconflow.cn/v1",
         api_key_envs=("SILICONFLOW_API_KEY",),
         base_url_hosts=("api.siliconflow.cn",),
-        openai_compatible=True,
     ),
     "qwen": ProviderPreset(
         name="qwen",
@@ -80,7 +75,6 @@ PROVIDER_PRESETS: dict[str, ProviderPreset] = {
         default_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key_envs=("DASHSCOPE_API_KEY", "QWEN_API_KEY"),
         base_url_hosts=("dashscope.aliyuncs.com",),
-        openai_compatible=True,
     ),
     "ollama": ProviderPreset(
         name="ollama",
@@ -96,7 +90,6 @@ PROVIDER_PRESETS: dict[str, ProviderPreset] = {
         default_base_url=None,
         api_key_envs=(),
         base_url_hosts=(),
-        openai_compatible=True,
     ),
 }
 
@@ -127,18 +120,32 @@ def infer_provider_from_model(
     prefix = cleaned.split("/", 1)[0].strip().lower()
     if prefix in ("ollama", "ollama_chat"):
         return "ollama"
-    if not ollama_only and prefix in PROVIDER_PRESETS and prefix != "custom":
+    if not ollama_only and prefix in PROVIDER_PRESETS:
         return prefix
     return None
+
+
+def _split_base_url(base_url: str) -> SplitResult:
+    return urlsplit(base_url if "://" in base_url else f"//{base_url}")
+
+
+def _base_url_origin(base_url: str) -> tuple[str, str, int | None] | None:
+    parsed = _split_base_url(base_url)
+    hostname = parsed.hostname
+    if not parsed.scheme or not hostname:
+        return None
+    port = parsed.port
+    if port is None:
+        port = {"https": 443, "http": 80}.get(parsed.scheme)
+    return parsed.scheme, hostname, port
 
 
 def infer_provider_from_base_url(base_url: str | None) -> str | None:
     cleaned = _clean_str(base_url)
     if not cleaned:
         return None
-    target = cleaned if "://" in cleaned else f"//{cleaned}"
-    parsed = urlsplit(target)
-    hostname = parsed.hostname.lower() if parsed.hostname else None
+    parsed = _split_base_url(cleaned)
+    hostname = parsed.hostname
     if not hostname:
         return None
     if hostname in ("127.0.0.1", "localhost", "::1") and parsed.port == 11434:
@@ -146,6 +153,21 @@ def infer_provider_from_base_url(base_url: str | None) -> str | None:
     if hostname in _HOST_TO_PROVIDER:
         return _HOST_TO_PROVIDER[hostname]
     return "custom"
+
+
+def api_key_envs_for_base_url(preset: ProviderPreset, base_url: str | None) -> tuple[str, ...]:
+    if base_url is None:
+        return ()
+
+    parsed = _split_base_url(base_url)
+    if parsed.scheme != "https" or parsed.port not in (None, 443):
+        return ()
+
+    hostname = parsed.hostname
+    default_hostname = urlsplit(preset.default_base_url).hostname if preset.default_base_url else None
+    if hostname and (hostname in preset.base_url_hosts or hostname == default_hostname):
+        return preset.api_key_envs
+    return ()
 
 
 def find_env_providers_with_keys(env: Mapping[str, str]) -> list[str]:
@@ -169,7 +191,7 @@ def detect_provider(
 ) -> str | None:
     explicit = _clean_lower(explicit_provider)
     if explicit is not None:
-        return explicit
+        return get_provider_preset(explicit).name
 
     ollama_inferred = infer_provider_from_model(model, ollama_only=True)
     if ollama_inferred is not None:
@@ -208,37 +230,38 @@ def resolve_provider_env(
     default_base_url: str | None = None,
     ollama_api_base: str = "http://127.0.0.1:11434",
 ) -> tuple[str | None, str | None]:
-    preset = PROVIDER_PRESETS.get(provider) if provider else None
+    preset = get_provider_preset(provider) if provider else None
+
+    tier_base_url = _clean_str(env.get(f"LLM_{tier_key}_BASE_URL")) if tier_key else None
+    default_base_url = _clean_str(default_base_url)
+    resolved_base_url = tier_base_url or (default_base_url if uses_default_provider else None)
+    if resolved_base_url is None:
+        if provider == "ollama":
+            resolved_base_url = ollama_api_base
+        elif preset is not None:
+            resolved_base_url = preset.default_base_url
 
     tier_api_key = _clean_str(env.get(f"LLM_{tier_key}_API_KEY")) if tier_key else None
     preset_api_key: str | None = None
     if preset is not None:
-        for env_name in preset.api_key_envs:
+        # [约束] 官方环境变量里的密钥只能传给该服务商的官方地址。
+        for env_name in api_key_envs_for_base_url(preset, resolved_base_url):
             candidate = _clean_str(env.get(env_name))
             if candidate is not None:
                 preset_api_key = candidate
                 break
 
-    # [约束] 仅当该档位仍归属默认服务商时才允许继承通用 LLM_API_KEY，防止跨服务商误传密钥
-    raw_api_key = (
-        tier_api_key
-        or preset_api_key
-        or (default_api_key if uses_default_provider else None)
-    )
+    # [约束] 只有服务商和请求目标都与默认配置一致时，才允许继承全局密钥。
+    inherited_api_key: str | None = None
+    if uses_default_provider and default_api_key:
+        if tier_base_url is None:
+            inherited_api_key = default_api_key
+        elif default_base_url is not None:
+            tier_origin = _base_url_origin(tier_base_url)
+            if tier_origin is not None and tier_origin == _base_url_origin(default_base_url):
+                inherited_api_key = default_api_key
 
-    tier_base_url = _clean_str(env.get(f"LLM_{tier_key}_BASE_URL")) if tier_key else None
-    if tier_base_url is not None:
-        resolved_base_url: str | None = tier_base_url
-    elif provider == "ollama":
-        resolved_base_url = ollama_api_base
-    elif uses_default_provider and _clean_str(default_base_url) is not None:
-        resolved_base_url = _clean_str(default_base_url)
-    elif preset is not None:
-        resolved_base_url = preset.default_base_url
-    else:
-        resolved_base_url = None
-
-    return raw_api_key, resolved_base_url
+    return tier_api_key or preset_api_key or inherited_api_key, resolved_base_url
 
 
 def normalize_model_for_preset(model: str, preset: ProviderPreset) -> str:
@@ -248,6 +271,6 @@ def normalize_model_for_preset(model: str, preset: ProviderPreset) -> str:
     prefix_lower = prefix.lower()
     if preset.name == "ollama" and prefix_lower in ("ollama", "ollama_chat"):
         return rest
-    if prefix_lower == preset.litellm_provider:
+    if prefix_lower in (preset.name, preset.litellm_provider):
         return rest
     return model

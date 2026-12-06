@@ -1,4 +1,4 @@
--- 1. 学习者语种画像（一语种一条配置边界）
+-- [导读] 每份画像保存一种语言的学习设置与进度。
 CREATE TABLE IF NOT EXISTS user_profiles (
     id TEXT PRIMARY KEY NOT NULL,
     language_key TEXT NOT NULL UNIQUE CHECK (language_key IN ('en', 'fr')),
@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     updated_at_us INTEGER NOT NULL
 ) STRICT;
 
--- 2. 受管媒体资源表（上传图片解码校验去 EXIF 后入库，不存裸文件路径）
+-- [导读] 记录 Agent 管理的图片和音频资源。
 CREATE TABLE IF NOT EXISTS media_assets (
     id TEXT PRIMARY KEY NOT NULL,
     profile_id TEXT NOT NULL REFERENCES user_profiles(id) ON DELETE RESTRICT,
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS media_assets (
     UNIQUE (profile_id, id)
 ) STRICT;
 
--- 3. 学习场景与输入源条目（不设 review_auto 伪场景）
+-- [导读] 保存来自各输入源的学习场景。
 CREATE TABLE IF NOT EXISTS scenes (
     id TEXT PRIMARY KEY NOT NULL,
     profile_id TEXT NOT NULL REFERENCES user_profiles(id) ON DELETE RESTRICT,
@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS scenes (
     FOREIGN KEY (profile_id, media_asset_id) REFERENCES media_assets(profile_id, id) ON DELETE RESTRICT
 ) STRICT;
 
--- 4. 词汇/短语卡片（card_pk 为内部整数键供 FTS5 与 py-fsrs 使用；FSRS 单一权威 JSON）
+-- [导读] 词卡保存学习表达及 FSRS 复习状态。
 CREATE TABLE IF NOT EXISTS vocab_cards (
     card_pk INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS vocab_cards (
     UNIQUE (profile_id, term_key, sense_key, card_type)
 ) STRICT;
 
--- 5. 场景-词卡多对多关联（保留词卡在不同生活场景下的多来源例句）
+-- [导读] 同一张词卡可关联多个学习场景。
 CREATE TABLE IF NOT EXISTS scene_cards (
     profile_id TEXT NOT NULL,
     scene_id TEXT NOT NULL,
@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS scene_cards (
     FOREIGN KEY (profile_id, card_id) REFERENCES vocab_cards(profile_id, id) ON DELETE CASCADE
 ) STRICT;
 
--- 6. 受控口语演练会话（不可变剧本快照 + 单 Reducer 状态字段）
+-- [导读] 保存口语会话的剧本快照和练习进度。
 CREATE TABLE IF NOT EXISTS speaking_sessions (
     id TEXT PRIMARY KEY NOT NULL,
     profile_id TEXT NOT NULL REFERENCES user_profiles(id) ON DELETE RESTRICT,
@@ -131,7 +131,7 @@ CREATE TABLE IF NOT EXISTS speaking_sessions (
     FOREIGN KEY (profile_id, audio_asset_id) REFERENCES media_assets(profile_id, id) ON DELETE RESTRICT
 ) STRICT;
 
--- 7. 口语轮次记录（按 round_seq + attempt_id + role 唯一，支持同轮重试不重复计轮）
+-- [导读] 记录每一轮的对话内容和教练反馈。
 CREATE TABLE IF NOT EXISTS speaking_turns (
     id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES speaking_sessions(id) ON DELETE CASCADE,
@@ -153,7 +153,7 @@ CREATE TABLE IF NOT EXISTS speaking_turns (
     UNIQUE (session_id, round_seq, attempt_id, role)
 ) STRICT;
 
--- 8. 主动复习日志（仅记录手动/闪卡 FSRS 复习；口语证据存在 speaking_sessions）
+-- [导读] 记录手动复习和闪卡复习时的 FSRS 评分。
 CREATE TABLE IF NOT EXISTS review_logs (
     id TEXT PRIMARY KEY NOT NULL,
     profile_id TEXT NOT NULL,
@@ -168,7 +168,7 @@ CREATE TABLE IF NOT EXISTS review_logs (
     FOREIGN KEY (profile_id, card_id) REFERENCES vocab_cards(profile_id, id) ON DELETE CASCADE
 ) STRICT;
 
--- 9. 学习错题与表达盲区日志（纯转写不判 pronunciation）
+-- [导读] 保存学习中发现的错误及对应修正。
 CREATE TABLE IF NOT EXISTS error_logs (
     id TEXT PRIMARY KEY NOT NULL,
     profile_id TEXT NOT NULL REFERENCES user_profiles(id) ON DELETE RESTRICT,
@@ -187,7 +187,7 @@ CREATE TABLE IF NOT EXISTS error_logs (
     FOREIGN KEY (profile_id, scene_id) REFERENCES scenes(profile_id, id) ON DELETE RESTRICT
 ) STRICT;
 
--- 10. 轻量后台任务表（场景异步提炼 / 导出对账）
+-- [导读] 记录后台场景提炼和 Obsidian 导出的任务进度。
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY NOT NULL,
     profile_id TEXT NOT NULL REFERENCES user_profiles(id) ON DELETE RESTRICT,
@@ -204,7 +204,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     UNIQUE (profile_id, job_type, idempotency_key)
 ) STRICT;
 
--- 11. 写接口持久幂等回执表
+-- [导读] 保存写接口的响应，供重复请求取回。
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     scope TEXT NOT NULL,
     idem_key TEXT NOT NULL,
@@ -216,7 +216,7 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
     PRIMARY KEY (scope, idem_key)
 ) STRICT;
 
--- 12. Obsidian 单向导出与哈希对账表
+-- [导读] 记录 Obsidian 单向导出的版本和内容哈希。
 CREATE TABLE IF NOT EXISTS export_records (
     id TEXT PRIMARY KEY NOT NULL,
     profile_id TEXT NOT NULL REFERENCES user_profiles(id) ON DELETE RESTRICT,
@@ -230,7 +230,7 @@ CREATE TABLE IF NOT EXISTS export_records (
     UNIQUE (profile_id, entity_type, entity_id, content_version)
 ) STRICT;
 
--- FTS5 虚表（绑定显式整型主键 card_pk，防止 VACUUM 后隐式 rowid 错位）
+-- [约束] 全文索引绑定 card_pk，整理数据库后仍保持词卡与索引对应。
 CREATE VIRTUAL TABLE IF NOT EXISTS vocab_cards_fts USING fts5(
     term,
     meaning_native,
@@ -239,6 +239,15 @@ CREATE VIRTUAL TABLE IF NOT EXISTS vocab_cards_fts USING fts5(
     content_rowid='card_pk',
     tokenize='unicode61 remove_diacritics 2'
 );
+
+CREATE TRIGGER IF NOT EXISTS vocab_cards_immutable_pk BEFORE UPDATE OF card_pk ON vocab_cards BEGIN
+    SELECT RAISE(ABORT, 'vocab_cards.card_pk is immutable');
+END;
+
+-- [约束] SQLite 也允许用 rowid、_rowid_ 或 oid 更新整型主键，必须一并拦截。
+CREATE TRIGGER IF NOT EXISTS vocab_cards_immutable_rowid BEFORE UPDATE OF rowid, _rowid_, oid ON vocab_cards BEGIN
+    SELECT RAISE(ABORT, 'vocab_cards.card_pk is immutable');
+END;
 
 CREATE TRIGGER IF NOT EXISTS vocab_cards_ai AFTER INSERT ON vocab_cards BEGIN
     INSERT INTO vocab_cards_fts(rowid, term, meaning_native, example_sentence)
@@ -261,7 +270,6 @@ BEGIN
     VALUES (new.card_pk, new.term, new.meaning_native, new.example_sentence);
 END;
 
--- 核心业务与外键子键索引
 CREATE UNIQUE INDEX IF NOT EXISTS idx_scenes_external_dedup
     ON scenes(profile_id, source_plugin_id, feed_id, external_key)
     WHERE external_key IS NOT NULL;

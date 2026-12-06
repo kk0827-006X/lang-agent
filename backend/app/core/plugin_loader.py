@@ -1,12 +1,19 @@
 import hashlib
 import importlib
 import logging
-import sys
+import os
+import stat
+from collections.abc import Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from threading import RLock
+from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
+
 import yaml
 from pydantic import ValidationError
+
 from app.core.pack_schemas import CEFR_ORDER, PackManifest, ScenarioManifest
 
 logger = logging.getLogger(__name__)
@@ -44,7 +51,16 @@ def _construct_mapping_no_duplicates(
     mapping: dict[Any, Any] = {}
     for key_node, value_node in node.value:
         key = loader.construct_object(key_node, deep=deep)
-        if key in mapping:
+        try:
+            duplicate = key in mapping
+        except TypeError as exc:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                "found an unhashable key",
+                key_node.start_mark,
+            ) from exc
+        if duplicate:
             raise yaml.constructor.ConstructorError(
                 "while constructing a mapping",
                 node.start_mark,
@@ -62,46 +78,70 @@ _StrictSafeLoader.add_constructor(
 _StrictSafeLoader.add_multi_constructor("", _reject_custom_tag)
 
 
-def _check_depth(value: Any, file_path: Path, current_depth: int = 1) -> None:
-    if current_depth > MAX_YAML_DEPTH:
-        raise PackValidationError(file_path, "$", f"YAML 嵌套深度超过上限 {MAX_YAML_DEPTH}")
-    if isinstance(value, dict):
-        for child in value.values():
-            _check_depth(child, file_path, current_depth + 1)
-    elif isinstance(value, list):
-        for item in value:
-            _check_depth(item, file_path, current_depth + 1)
-
-
 # [导读] 第一关安全 YAML 加载器：限制体积与嵌套深度，禁用锚点、别名、重复键和自定义标签
 def load_safe_yaml(file_path: Path) -> dict[str, Any]:
-    raw_bytes = file_path.read_bytes()
+    data, _ = _load_safe_yaml_with_bytes(file_path)
+    return data
+
+
+def _load_safe_yaml_with_bytes(file_path: Path) -> tuple[dict[str, Any], bytes]:
+    try:
+        if file_path.is_symlink():
+            raise PackValidationError(file_path, "$", "禁止读取 YAML 符号链接")
+        # [约束] 打开时禁止跟随符号链接，且只能从普通文件读取固定上限的字节。
+        with os.fdopen(os.open(file_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise PackValidationError(file_path, "$", "YAML 必须为普通文件")
+            raw_bytes = stream.read(MAX_YAML_BYTES + 1)
+    except OSError as exc:
+        raise PackValidationError(file_path, "$", f"读取 YAML 失败: {exc}") from exc
+
     if len(raw_bytes) > MAX_YAML_BYTES:
         raise PackValidationError(
             file_path,
             "$",
             f"YAML 文件大小超过 {MAX_YAML_BYTES} 字节限制",
         )
-    text = raw_bytes.decode("utf-8")
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise PackValidationError(file_path, "$", f"YAML 必须使用 UTF-8 编码: {exc}") from exc
 
     try:
+        depth = 0
         for event in yaml.parse(text, Loader=_StrictSafeLoader):
             if isinstance(event, yaml.AliasEvent):
                 raise PackValidationError(file_path, "$", "禁止使用 YAML 别名（Alias）")
             if getattr(event, "anchor", None) is not None:
                 raise PackValidationError(file_path, "$", "禁止使用 YAML 锚点（Anchor）")
+            if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+                depth += 1
+                if depth > MAX_YAML_DEPTH:
+                    raise PackValidationError(
+                        file_path, "$", f"YAML 嵌套深度超过上限 {MAX_YAML_DEPTH}"
+                    )
+            elif isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+                depth -= 1
 
-        docs = list(yaml.load_all(text, Loader=_StrictSafeLoader))
+        data = yaml.load(text, Loader=_StrictSafeLoader)
     except PackValidationError:
         raise
-    except yaml.YAMLError as exc:
+    except (
+        yaml.YAMLError,
+        UnicodeDecodeError,
+        OSError,
+        IndexError,
+        AttributeError,
+        ValueError,
+        KeyError,
+        OverflowError,
+    ) as exc:
         raise PackValidationError(file_path, "$", f"YAML 解析失败: {exc}") from exc
 
-    if len(docs) != 1 or not isinstance(docs[0], dict):
+    if not isinstance(data, dict):
         raise PackValidationError(file_path, "$", "YAML 必须为单个映射对象（single-document mapping）")
 
-    _check_depth(docs[0], file_path)
-    return docs[0]
+    return data, raw_bytes
 
 
 def _format_pydantic_error(file_path: Path, exc: ValidationError) -> PackValidationError:
@@ -168,13 +208,12 @@ def _validate_scenario_semantics(
         seen_vocab.add(key)
 
 
-def _compute_pack_hash(pack_dir: Path) -> str:
+def _compute_pack_hash(validated_files: Iterable[tuple[str, bytes]]) -> str:
     digest = hashlib.sha256()
-    for file_path in sorted(p for p in pack_dir.rglob("*") if p.is_file()):
-        rel = file_path.relative_to(pack_dir).as_posix()
+    for rel, raw_bytes in sorted(validated_files):
         digest.update(rel.encode("utf-8"))
         digest.update(b"\0")
-        digest.update(file_path.read_bytes())
+        digest.update(raw_bytes)
         digest.update(b"\0")
     return digest.hexdigest()
 
@@ -183,6 +222,7 @@ def _compute_pack_hash(pack_dir: Path) -> str:
 class LoadedPack:
     manifest: PackManifest
     scenarios: tuple[ScenarioManifest, ...]
+    scenario_paths: MappingProxyType[str, Path]
     pack_hash: str
     pack_dir: Path
 
@@ -201,32 +241,44 @@ class PackRegistry:
 
 
 def _load_single_pack(pack_dir: Path) -> LoadedPack:
+    if pack_dir.is_symlink():
+        raise PackValidationError(pack_dir, "$", "禁止使用语种包目录符号链接")
     manifest_path = pack_dir / "pack.yaml"
-    if not manifest_path.is_file():
-        raise PackValidationError(manifest_path, "$", "缺少 pack.yaml")
-
-    raw_manifest = load_safe_yaml(manifest_path)
+    raw_manifest, manifest_bytes = _load_safe_yaml_with_bytes(manifest_path)
     try:
         manifest = PackManifest.model_validate(raw_manifest)
     except ValidationError as exc:
         raise _format_pydantic_error(manifest_path, exc) from exc
 
     scenarios_dir = pack_dir / "scenarios"
+    if scenarios_dir.is_symlink():
+        raise PackValidationError(scenarios_dir, "$", "禁止使用剧本目录符号链接")
     loaded_scenarios: list[ScenarioManifest] = []
+    scenario_paths: dict[str, Path] = {}
+    validated_files = [(manifest_path.name, manifest_bytes)]
     if scenarios_dir.is_dir():
-        for scenario_path in sorted(scenarios_dir.glob("*.yaml")):
-            raw_scenario = load_safe_yaml(scenario_path)
+        try:
+            candidate_paths = sorted(path for path in scenarios_dir.iterdir() if path.suffix == ".yaml")
+        except OSError as exc:
+            raise PackValidationError(scenarios_dir, "$", f"读取剧本目录失败: {exc}") from exc
+        for scenario_path in candidate_paths:
+            raw_scenario, scenario_bytes = _load_safe_yaml_with_bytes(scenario_path)
             try:
                 scenario = ScenarioManifest.model_validate(raw_scenario)
             except ValidationError as exc:
                 raise _format_pydantic_error(scenario_path, exc) from exc
+            if scenario.id in scenario_paths:
+                raise PackValidationError(scenario_path, "id", f"包内重复的情景 ID: {scenario.id}")
             _validate_scenario_semantics(scenario, manifest, scenario_path)
+            scenario_paths[scenario.id] = scenario_path
             loaded_scenarios.append(scenario)
+            validated_files.append((scenario_path.relative_to(pack_dir).as_posix(), scenario_bytes))
 
     return LoadedPack(
         manifest=manifest,
         scenarios=tuple(loaded_scenarios),
-        pack_hash=_compute_pack_hash(pack_dir),
+        scenario_paths=MappingProxyType(scenario_paths),
+        pack_hash=_compute_pack_hash(validated_files),
         pack_dir=pack_dir,
     )
 
@@ -243,10 +295,24 @@ def load_packs(
     scenarios: dict[str, ScenarioManifest] = {}
     disabled: list[DisabledPack] = []
 
-    for candidate_dir in sorted(p for p in packs_dir.iterdir() if p.is_dir() and not p.name.startswith(".")):
-        is_core = candidate_dir.name in core_pack_ids
+    core_ids = set(core_pack_ids)
+    core_dirs = [packs_dir / core_id for core_id in sorted(core_ids)]
+    extension_dirs = sorted(
+        path for path in packs_dir.iterdir()
+        if path.name not in core_ids and not path.name.startswith(".") and path.is_dir()
+    )
+    for candidate_dir in core_dirs + extension_dirs:
+        is_core = candidate_dir.name in core_ids
         try:
+            if is_core and not candidate_dir.is_dir():
+                raise PackValidationError(candidate_dir, "$", f"缺少核心语种包: {candidate_dir.name}")
             loaded = _load_single_pack(candidate_dir)
+            if is_core and loaded.manifest.id != candidate_dir.name:
+                raise PackValidationError(
+                    candidate_dir / "pack.yaml",
+                    "id",
+                    f"核心语种包 ID 必须为 {candidate_dir.name}",
+                )
             if loaded.manifest.id in packs:
                 raise PackValidationError(
                     candidate_dir / "pack.yaml",
@@ -256,7 +322,7 @@ def load_packs(
             for scenario in loaded.scenarios:
                 if scenario.id in scenarios:
                     raise PackValidationError(
-                        candidate_dir / "scenarios",
+                        loaded.scenario_paths[scenario.id],
                         "id",
                         f"全局重复的情景 ID: {scenario.id}",
                     )
@@ -268,10 +334,6 @@ def load_packs(
                 raise
             logger.warning("非核心语种包 %s 校验失败，已禁用: %s", candidate_dir.name, exc)
             disabled.append(DisabledPack(dir_name=candidate_dir.name, error=str(exc)))
-
-    for core_id in core_pack_ids:
-        if core_id not in packs:
-            raise PackValidationError(packs_dir / core_id, "$", f"缺少核心语种包: {core_id}")
 
     return PackRegistry(
         packs=packs,
@@ -322,27 +384,45 @@ class InputPlugin(Protocol):
         ...
 
 
-INPUT_REGISTRY: dict[str, InputPlugin] = {}
+_INPUT_REGISTRY: dict[str, InputPlugin] = {}
+INPUT_REGISTRY = MappingProxyType(_INPUT_REGISTRY)
 _INPUT_REGISTRY_FROZEN = False
+_REGISTRY_LOCK = RLock()
+_TRUSTED_PLUGIN_MODULES: ContextVar[frozenset[str] | None] = ContextVar(
+    "trusted_plugin_modules", default=None
+)
 
 
-def register_input(cls: type[InputPlugin]) -> type[InputPlugin]:
-    if _INPUT_REGISTRY_FROZEN:
-        raise RuntimeError("INPUT_REGISTRY 已冻结，禁止运行期新增插件")
+def _add_input_plugin(registry: dict[str, InputPlugin], cls: type[InputPlugin]) -> None:
     instance = cls()
     if not isinstance(instance, InputPlugin):
         raise TypeError(f"{cls.__name__} 未实现 InputPlugin 协议")
     if instance.protocol_version != "1.0":
         raise ValueError(f"不支持的插件协议版本: {instance.protocol_version}")
-    if instance.plugin_id in INPUT_REGISTRY:
+    if instance.plugin_id in registry:
         raise ValueError(f"Duplicate plugin_id: {instance.plugin_id}")
-    INPUT_REGISTRY[instance.plugin_id] = instance
+    registry[instance.plugin_id] = instance
+
+
+def register_input(cls: type[InputPlugin]) -> type[InputPlugin]:
+    trusted_modules = _TRUSTED_PLUGIN_MODULES.get()
+    if trusted_modules is not None:
+        if cls.__module__ not in trusted_modules:
+            raise ValueError(f"未配置为受信输入插件模块: {cls.__module__}")
+    else:
+        with _REGISTRY_LOCK:
+            if _INPUT_REGISTRY_FROZEN:
+                raise RuntimeError("INPUT_REGISTRY 已冻结，禁止运行期新增插件")
+            _add_input_plugin(_INPUT_REGISTRY, cls)
+    setattr(cls, "_lang_agent_input_plugin", True)
     return cls
 
 
-def freeze_input_registry() -> None:
+def freeze_input_registry() -> MappingProxyType[str, InputPlugin]:
     global _INPUT_REGISTRY_FROZEN
-    _INPUT_REGISTRY_FROZEN = True
+    with _REGISTRY_LOCK:
+        _INPUT_REGISTRY_FROZEN = True
+        return INPUT_REGISTRY
 
 
 def is_input_registry_frozen() -> bool:
@@ -351,19 +431,32 @@ def is_input_registry_frozen() -> bool:
 
 def reset_input_registry_for_tests() -> None:
     global _INPUT_REGISTRY_FROZEN
-    INPUT_REGISTRY.clear()
-    _INPUT_REGISTRY_FROZEN = False
+    with _REGISTRY_LOCK:
+        _INPUT_REGISTRY.clear()
+        _INPUT_REGISTRY_FROZEN = False
 
 
-# [约束] 启动阶段导入受信内置插件后立即冻结注册表，禁止运行期动态挂载未知插件
-def load_trusted_input_plugins(module_paths: tuple[str, ...]) -> dict[str, InputPlugin]:
-    if _INPUT_REGISTRY_FROZEN:
-        return dict(INPUT_REGISTRY)
-    INPUT_REGISTRY.clear()
-    for module_path in module_paths:
-        if module_path in sys.modules:
-            importlib.reload(sys.modules[module_path])
-        else:
-            importlib.import_module(module_path)
-    freeze_input_registry()
-    return dict(INPUT_REGISTRY)
+# [约束] 每个应用只从显式配置的受信模块创建插件实例，启动后返回独立的只读注册表。
+def load_trusted_input_plugins(module_paths: tuple[str, ...]) -> MappingProxyType[str, InputPlugin]:
+    registry: dict[str, InputPlugin] = {}
+    token = _TRUSTED_PLUGIN_MODULES.set(frozenset(module_paths))
+    try:
+        for module_path in module_paths:
+            module = importlib.import_module(module_path)
+            classes = dict.fromkeys(
+                candidate for candidate in vars(module).values()
+                if isinstance(candidate, type)
+                and candidate.__module__ == module_path
+                and candidate.__dict__.get("_lang_agent_input_plugin") is True
+            )
+            for cls in classes:
+                _add_input_plugin(registry, cls)
+    finally:
+        _TRUSTED_PLUGIN_MODULES.reset(token)
+
+    with _REGISTRY_LOCK:
+        if not _INPUT_REGISTRY_FROZEN:
+            _INPUT_REGISTRY.clear()
+            _INPUT_REGISTRY.update(registry)
+            freeze_input_registry()
+    return MappingProxyType(registry)

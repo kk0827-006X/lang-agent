@@ -1,5 +1,15 @@
 from typing import Annotated, Literal
-from pydantic import BaseModel, ConfigDict, Field
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+
+
+def _validate_non_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("文本不能为空或仅包含空白")
+    return value
+
+
+NonBlankText = Annotated[str, AfterValidator(_validate_non_blank)]
 
 CefrLevel = Literal["A1", "A2", "B1", "B2", "C1", "C2"]
 LanguageKey = Literal["en", "fr"]
@@ -27,7 +37,7 @@ class PackFeatures(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     gender_color_coding: bool = False
-    register_contrast: list[str] = Field(default_factory=list)
+    register_contrast: list[NonBlankText] = Field(default_factory=list)
     liaison_hints: bool = False
     allowed_card_types: list[CardType] = Field(min_length=1)
 
@@ -37,27 +47,36 @@ class PackManifest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     schema_version: Literal["1.0"]
-    id: str = Field(min_length=1)
+    id: NonBlankText
     language_key: LanguageKey
-    locale: str = Field(min_length=2)
-    display_name: str = Field(min_length=1)
+    locale: str = Field(pattern=r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
+    display_name: NonBlankText
     features: PackFeatures
     default_coach_focus: list[ErrorCategory] = Field(min_length=1)
+
+    # [约束] language_key 必须在 locale 前声明，确保校验时可以读取已校验的语言代码。
+    @field_validator("locale")
+    @classmethod
+    def _validate_locale_language(cls, locale: str, info: ValidationInfo) -> str:
+        language_key = info.data.get("language_key")
+        if language_key is not None and locale.split("-", 1)[0].lower() != language_key:
+            raise ValueError("locale 的语言代码必须与 language_key 一致")
+        return locale
 
 
 class PersonaConfig(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    role: str = Field(min_length=1)
-    tone: str = Field(min_length=1)
-    forbid_rules: list[str] = Field(default_factory=list)
+    role: NonBlankText
+    tone: NonBlankText
+    forbid_rules: list[NonBlankText] = Field(default_factory=list)
 
 
 class IntentExpressedCriteria(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     type: Literal["intent_expressed"]
-    intent_id: str = Field(min_length=1)
+    intent_id: NonBlankText
     min_stage_turns: int = Field(ge=1)
 
 
@@ -85,21 +104,21 @@ ExitCriteria = Annotated[
 class StageConfig(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    id: str = Field(min_length=1)
-    name: str = Field(min_length=1)
-    goal: str = Field(min_length=1)
+    id: NonBlankText
+    name: NonBlankText
+    goal: NonBlankText
     max_stage_turns: int = Field(ge=1)
-    actor_instruction: str = Field(min_length=1)
+    actor_instruction: NonBlankText
     exit_criteria: ExitCriteria
 
 
 class FallbackVocabItem(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    term: str = Field(min_length=1)
-    sense_key: str = Field(min_length=1)
+    term: NonBlankText
+    sense_key: NonBlankText
     card_type: CardType
-    meaning_native: str = Field(min_length=1)
+    meaning_native: NonBlankText
 
 
 # [导读] 受控口语情景剧本（scenarios/*.yaml）校验模型，限制轮次上限、阶段和退出条件
@@ -107,9 +126,9 @@ class ScenarioManifest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     schema_version: Literal["1.0"]
-    id: str = Field(min_length=1)
+    id: NonBlankText
     language_key: LanguageKey
-    title: str = Field(min_length=1)
+    title: NonBlankText
     cefr_range: list[CefrLevel] = Field(min_length=2, max_length=2)
     max_rounds: int = Field(ge=1, le=30)
     persona: PersonaConfig
@@ -122,14 +141,14 @@ class FrenchLangMetaV1(BaseModel):
 
     part_of_speech: Literal["noun", "verb", "adj", "adv", "phrase", "other"]
     gender: Literal["m", "f", "none"] = "none"
-    register_contrast: dict[str, str] | None = None
-    verb_group_or_hint: str | None = None
+    register_contrast: dict[NonBlankText, NonBlankText] | None = None
+    verb_group_or_hint: NonBlankText | None = None
 
 
 class EnglishLangMetaV1(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     part_of_speech: Literal["noun", "verb", "adj", "adv", "phrase", "other"]
-    ipa_us: str | None = None
-    ipa_uk: str | None = None
-    collocations: list[str] = Field(default_factory=list)
+    ipa_us: NonBlankText | None = None
+    ipa_uk: NonBlankText | None = None
+    collocations: list[NonBlankText] = Field(default_factory=list)

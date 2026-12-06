@@ -1,14 +1,19 @@
 import os
 import secrets
 from pathlib import Path
+
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+
 from app.core.providers import (
     detect_provider,
+    get_provider_preset,
     infer_provider_from_base_url,
     infer_provider_from_model,
     resolve_provider_env,
 )
+
+AGGREGATOR_PROVIDERS = frozenset({"openrouter", "siliconflow", "custom"})
 
 
 def _clean_str(value: str | None) -> str | None:
@@ -21,6 +26,11 @@ def _clean_str(value: str | None) -> str | None:
 def _clean_lower(value: str | None) -> str | None:
     cleaned = _clean_str(value)
     return cleaned.lower() if cleaned is not None else None
+
+
+def _validate_provider(value: str | None) -> str | None:
+    cleaned = _clean_str(value)
+    return get_provider_preset(cleaned).name if cleaned else None
 
 
 # [导读] 按“进程环境变量 > 当前仓库 .env > 上级目录 ../.env”合并配置，避免泄露或重复填写密钥
@@ -43,17 +53,19 @@ def _read_merged_env(repo_root: Path) -> dict[str, str]:
 
 # [导读] 单个模型档位（fast/vision/review）的独立服务商与密钥配置
 class LlmTierConfig(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(strict=True, frozen=True)
 
     provider: str | None = None
     model: str | None = None
     api_key: SecretStr | None = None
     base_url: str | None = None
 
+    _check_provider = field_validator("provider")(_validate_provider)
+
 
 # [导读] 应用全局不可变配置模型，集中保存路径、本地安全边界和各档 LLM 路由参数
 class Settings(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(strict=True, frozen=True)
 
     repo_root: Path
     data_dir: Path
@@ -81,6 +93,8 @@ class Settings(BaseModel):
     ollama_api_base: str = "http://127.0.0.1:11434"
     trusted_input_plugins: tuple[str, ...] = ("plugins.web_form",)
 
+    _check_provider = field_validator("llm_provider")(_validate_provider)
+
 
 def _resolve_tier_config(
     env: dict[str, str],
@@ -96,13 +110,18 @@ def _resolve_tier_config(
     explicit_model = _clean_str(env.get(f"LLM_{tier_key}_MODEL"))
     explicit_base_url = _clean_str(env.get(f"LLM_{tier_key}_BASE_URL"))
     model = explicit_model or default_model_id
+    model_provider = infer_provider_from_model(explicit_model)
 
     if explicit_provider is not None:
         provider: str | None = explicit_provider
-    elif (ollama_inferred := infer_provider_from_model(explicit_model, ollama_only=True)) is not None:
-        provider = ollama_inferred
-    elif (url_inferred := infer_provider_from_base_url(explicit_base_url)) is not None:
+    elif model_provider == "ollama":
+        provider = "ollama"
+    elif (url_inferred := infer_provider_from_base_url(explicit_base_url)) is not None and (
+        url_inferred != "custom" or default_provider != "ollama"
+    ):
         provider = url_inferred
+    elif model_provider is not None and default_provider not in AGGREGATOR_PROVIDERS:
+        provider = model_provider
     elif default_provider is not None:
         provider = default_provider
     elif explicit_model is not None:
@@ -110,17 +129,11 @@ def _resolve_tier_config(
     else:
         provider = None
 
-    # [约束] 仅当该档位仍归属默认服务商且未覆盖地址时才允许继承通用密钥，防止跨服务商误传
-    uses_default_provider = (
-        provider == default_provider
-        and (explicit_provider is None or explicit_provider == default_provider)
-        and explicit_base_url is None
-    )
     raw_api_key, base_url = resolve_provider_env(
         provider,
         env,
         tier_key=tier_key,
-        uses_default_provider=uses_default_provider,
+        uses_default_provider=provider == default_provider,
         default_api_key=default_api_key,
         default_base_url=default_base_url,
         ollama_api_base=ollama_api_base,
