@@ -1,8 +1,10 @@
 from pathlib import Path
-import litellm
+
 import pytest
-from app.config import load_settings
-from app.core.llm import LlmClient
+from pydantic import SecretStr, ValidationError
+
+from app.config import LlmTierConfig, Settings, load_settings
+from app.core.llm import LlmClient, ModelTier
 from app.core.providers import PROVIDER_PRESETS
 
 _ENV_VARS_TO_CLEAR = (
@@ -127,7 +129,7 @@ OLLAMA_API_BASE=http://127.0.0.1:11434
     vision_kwargs = client.build_completion_kwargs("vision", [{"role": "user", "content": "hi"}])
     assert vision_kwargs["model"] == "gemini-2.5-flash"
     assert vision_kwargs["custom_llm_provider"] == "gemini"
-    assert "api_base" not in vision_kwargs
+    assert vision_kwargs["api_base"] == "https://generativelanguage.googleapis.com"
     assert vision_kwargs["api_key"] == "sk-gem"
 
     review_kwargs = client.build_completion_kwargs("review", [{"role": "user", "content": "hi"}])
@@ -137,7 +139,7 @@ OLLAMA_API_BASE=http://127.0.0.1:11434
     assert "api_key" not in review_kwargs
 
 
-def test_cross_provider_key_isolation_and_unknown_provider_fast_fail(
+def test_cross_provider_key_isolation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -158,31 +160,56 @@ LLM_VISION_MODEL=gemini-2.5-flash
     summary = client.summary()
 
     assert summary["fast"]["configured"] is True
-    # 切换到 gemini 但未提供 GEMINI_API_KEY 时，禁止回退借用深度的 LLM_API_KEY
     assert summary["vision"]["provider"] == "gemini"
     assert summary["vision"]["configured"] is False
 
     with pytest.raises(ValueError, match="GEMINI_API_KEY"):
         client.build_completion_kwargs("vision", [{"role": "user", "content": "hi"}])
 
-    bad_repo = _make_repo(
-        tmp_path / "bad",
-        """
-LLM_PROVIDER=unknown_vendor
-LLM_API_KEY=sk-123
-LLM_MODEL_ID=some-model
-""".strip(),
-    )
-    bad_settings = load_settings(repo_root=bad_repo, local_auth_token="tok")
-    bad_client = LlmClient(bad_settings)
+
+@pytest.mark.parametrize("provider_env", ["LLM_PROVIDER", "LLM_VISION_PROVIDER"])
+def test_unknown_provider_fails_during_settings_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider_env: str
+) -> None:
+    _clear_llm_env(monkeypatch)
+    repo_root = _make_repo(tmp_path, f"{provider_env}=unknown_vendor")
     with pytest.raises(ValueError, match="不支持的模型服务商"):
-        bad_client.resolve_route("fast")
+        load_settings(repo_root=repo_root, local_auth_token="tok")
+
+
+def test_settings_models_are_strict_frozen_and_validate_provider(tmp_path: Path) -> None:
+    fields = {
+        "repo_root": tmp_path,
+        "data_dir": tmp_path / "data",
+        "db_path": tmp_path / "data" / "agent.db",
+        "packs_dir": tmp_path / "packs",
+        "exports_dir": tmp_path / "exports",
+        "prompts_dir": tmp_path / "prompts",
+        "local_auth_token": SecretStr("test-token"),
+    }
+    with pytest.raises(ValueError, match="不支持的模型服务商"):
+        Settings(**fields, llm_provider="unknown_vendor")
+    with pytest.raises(ValueError, match="不支持的模型服务商"):
+        LlmTierConfig(provider="unknown_vendor")
+    with pytest.raises(ValidationError, match="valid integer"):
+        Settings(**fields, port="8000")
+    with pytest.raises(ValidationError, match="valid string"):
+        LlmTierConfig(model=b"deepseek-chat")
+    settings = Settings(**fields, llm_provider=" DeepSeek ")
+    assert settings.llm_provider == "deepseek"
+    with pytest.raises(ValidationError, match="frozen"):
+        settings.host = "localhost"
+    with pytest.raises(ValidationError, match="frozen"):
+        settings.llm_fast.model = "deepseek-chat"
 
 
 def test_all_provider_presets_resolve_with_litellm(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    from litellm import get_llm_provider
+
     _clear_llm_env(monkeypatch)
     sample_models = {
         "openai": "gpt-4o-mini",
@@ -213,7 +240,7 @@ def test_all_provider_presets_resolve_with_litellm(
         client = LlmClient(settings)
         kwargs = client.build_completion_kwargs("fast", [{"role": "user", "content": "hi"}])
 
-        resolved_model, resolved_provider, _, resolved_base = litellm.get_llm_provider(
+        resolved_model, resolved_provider, _, resolved_base = get_llm_provider(
             model=kwargs["model"],
             custom_llm_provider=kwargs["custom_llm_provider"],
             api_base=kwargs.get("api_base"),
@@ -321,3 +348,221 @@ GEMINI_API_KEY=sk-gem
     )
     with pytest.raises(ValueError, match="检测到多个服务商密钥"):
         load_settings(repo_root=conflict_repo, local_auth_token="tok")
+
+
+def test_custom_tier_base_url_uses_only_explicit_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_llm_env(monkeypatch)
+    repo_root = _make_repo(
+        tmp_path,
+        """
+LLM_PROVIDER=deepseek
+LLM_MODEL_ID=deepseek-chat
+LLM_BASE_URL=https://api.deepseek.com
+LLM_API_KEY=test-default-deepseek-key
+DEEPSEEK_API_KEY=test-deepseek-official-key
+LLM_FAST_PROVIDER=deepseek
+LLM_FAST_MODEL=deepseek-chat
+LLM_FAST_BASE_URL=https://deepseek-relay.example.invalid/v1
+LLM_VISION_PROVIDER=deepseek
+LLM_VISION_MODEL=deepseek-chat
+LLM_VISION_BASE_URL=https://api.deepseek.com/v1
+LLM_REVIEW_PROVIDER=deepseek
+LLM_REVIEW_MODEL=deepseek-chat
+LLM_REVIEW_BASE_URL=https://deepseek-relay.example.invalid/v1
+LLM_REVIEW_API_KEY=test-deepseek-relay-key
+""".strip(),
+    )
+    settings = load_settings(repo_root=repo_root, local_auth_token="tok")
+    assert settings.llm_fast.api_key is None
+    client = LlmClient(settings)
+    assert not client.resolve_route("fast").configured
+    messages = [{"role": "user", "content": "hi"}]
+    with pytest.raises(ValueError, match="LLM_FAST_API_KEY") as error:
+        client.build_completion_kwargs("fast", messages)
+    assert "DEEPSEEK_API_KEY" not in str(error.value)
+    assert client.build_completion_kwargs("vision", messages)["api_key"] == "test-deepseek-official-key"
+    assert client.build_completion_kwargs("review", messages)["api_key"] == "test-deepseek-relay-key"
+
+
+@pytest.mark.parametrize(
+    ("base_url", "configured"),
+    [
+        ("http://api.deepseek.com", False),
+        ("https://api.deepseek.com:8443", False),
+        ("https://api.deepseek.com:443", True),
+    ],
+)
+def test_official_provider_key_requires_https_default_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base_url: str, configured: bool
+) -> None:
+    _clear_llm_env(monkeypatch)
+    repo_root = _make_repo(
+        tmp_path,
+        f"""
+LLM_PROVIDER=deepseek
+LLM_MODEL_ID=deepseek-chat
+LLM_FAST_BASE_URL={base_url}
+DEEPSEEK_API_KEY=test-deepseek-official-key
+""".strip(),
+    )
+    client = LlmClient(load_settings(repo_root=repo_root, local_auth_token="tok"))
+    route = client.resolve_route("fast")
+    assert route.provider == "deepseek"
+    assert route.api_base == base_url
+    assert route.configured is configured
+    if configured:
+        assert client.build_completion_kwargs("fast", [])["api_key"] == "test-deepseek-official-key"
+    else:
+        with pytest.raises(ValueError, match="LLM_FAST_API_KEY") as error:
+            client.build_completion_kwargs("fast", [])
+        assert "DEEPSEEK_API_KEY" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("default_url", "tier_url", "inherits_key"),
+    [
+        ("https://relay.example.invalid/v1", None, True),
+        ("https://relay.example.invalid/v1", "https://RELAY.example.invalid:443/v2", True),
+        ("http://relay.example.invalid:80/v1", "http://relay.example.invalid/v2", True),
+        ("https://relay.example.invalid/v1", "https://other.example.invalid/v1", False),
+        ("https://relay.example.invalid/v1", "http://relay.example.invalid:443/v1", False),
+        ("https://relay.example.invalid/v1", "https://relay.example.invalid:8443/v1", False),
+        (None, "https://relay.example.invalid/v1", False),
+    ],
+)
+def test_tier_inherits_default_key_only_for_same_endpoint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    default_url: str | None,
+    tier_url: str | None,
+    inherits_key: bool,
+) -> None:
+    _clear_llm_env(monkeypatch)
+    repo_root = _make_repo(
+        tmp_path,
+        f"""
+LLM_PROVIDER=deepseek
+LLM_MODEL_ID=deepseek-chat
+LLM_API_KEY=test-default-key
+LLM_BASE_URL={default_url or ""}
+LLM_FAST_PROVIDER=deepseek
+LLM_FAST_BASE_URL={tier_url or ""}
+""".strip(),
+    )
+    settings = load_settings(repo_root=repo_root, local_auth_token="tok")
+    assert settings.llm_fast.base_url == (tier_url or default_url)
+    assert settings.llm_fast.api_key == (SecretStr("test-default-key") if inherits_key else None)
+
+
+def test_tier_base_url_routes_aggregated_model_before_model_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_llm_env(monkeypatch)
+    repo_root = _make_repo(
+        tmp_path,
+        """
+LLM_PROVIDER=deepseek
+LLM_MODEL_ID=deepseek-chat
+LLM_VISION_BASE_URL=https://openrouter.ai/api/v1
+LLM_VISION_MODEL=anthropic/claude-sonnet-4
+ANTHROPIC_API_KEY=test-anthropic-official-key
+OPENROUTER_API_KEY=test-openrouter-official-key
+""".strip(),
+    )
+    client = LlmClient(load_settings(repo_root=repo_root, local_auth_token="tok"))
+    assert client.resolve_route("vision").provider == "openrouter"
+    kwargs = client.build_completion_kwargs("vision", [])
+    assert kwargs["model"] == "anthropic/claude-sonnet-4"
+    assert kwargs["custom_llm_provider"] == "openrouter"
+    assert kwargs["api_key"] == "test-openrouter-official-key"
+    assert kwargs["api_base"] == "https://openrouter.ai/api/v1"
+
+
+@pytest.mark.parametrize("provider", ["deepseek", "openrouter", "siliconflow", "custom"])
+def test_explicit_model_prefix_and_aggregator_routing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    _clear_llm_env(monkeypatch)
+    repo_root = _make_repo(
+        tmp_path,
+        f"""
+LLM_PROVIDER={provider}
+LLM_API_KEY=test-default-key
+LLM_VISION_MODEL=gemini/gemini-2.5-flash
+GEMINI_API_KEY=test-gemini-key
+""".strip(),
+    )
+    settings = load_settings(repo_root=repo_root, local_auth_token="tok")
+    expected_provider = "gemini" if provider == "deepseek" else provider
+    expected_key = "test-gemini-key" if provider == "deepseek" else "test-default-key"
+    assert settings.llm_vision.provider == expected_provider
+    assert settings.llm_vision.api_key == SecretStr(expected_key)
+
+
+def test_ollama_base_url_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_llm_env(monkeypatch)
+    repo_root = _make_repo(
+        tmp_path,
+        """
+LLM_PROVIDER=ollama
+LLM_MODEL_ID=ollama/qwen2.5:14b
+LLM_BASE_URL=http://localhost:11435
+LLM_VISION_BASE_URL=http://localhost:11436
+OLLAMA_API_BASE=http://localhost:11437
+""".strip(),
+    )
+    client = LlmClient(load_settings(repo_root=repo_root, local_auth_token="tok"))
+    cases: tuple[tuple[ModelTier, str], ...] = (
+        ("fast", "http://localhost:11435"),
+        ("vision", "http://localhost:11436"),
+        ("review", "http://localhost:11435"),
+    )
+    for tier, expected_url in cases:
+        assert client.build_completion_kwargs(tier, [])["api_base"] == expected_url
+
+    monkeypatch.setenv("LLM_BASE_URL", "")
+    client = LlmClient(load_settings(repo_root=repo_root, local_auth_token="tok"))
+    assert client.build_completion_kwargs("fast", [])["api_base"] == "http://localhost:11437"
+
+    monkeypatch.setenv("LLM_PROVIDER", "deepseek")
+    monkeypatch.setenv("LLM_REVIEW_PROVIDER", "ollama")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.deepseek.com/v1")
+    client = LlmClient(load_settings(repo_root=repo_root, local_auth_token="tok"))
+    assert client.build_completion_kwargs("review", [])["api_base"] == "http://localhost:11437"
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "key_env", "expected_base_url"),
+    [
+        ("openai", "gpt-4o-mini", "OPENAI_API_KEY", "https://api.openai.com/v1"),
+        ("gemini", "gemini-2.5-flash", "GEMINI_API_KEY", "https://generativelanguage.googleapis.com"),
+        ("anthropic", "claude-3-7-sonnet-latest", "ANTHROPIC_API_KEY", "https://api.anthropic.com"),
+    ],
+)
+def test_official_presets_pin_api_base_against_ambient_env_urls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    model: str,
+    key_env: str,
+    expected_base_url: str,
+) -> None:
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://untrusted-openai.example.invalid/v1")
+    monkeypatch.setenv("GEMINI_API_BASE", "https://untrusted-gemini.example.invalid/v1beta")
+    monkeypatch.setenv("ANTHROPIC_API_BASE", "https://untrusted-anthropic.example.invalid")
+
+    repo_root = _make_repo(
+        tmp_path / provider,
+        f"""
+LLM_PROVIDER={provider}
+LLM_MODEL_ID={model}
+{key_env}=sk-official-pin
+""".strip(),
+    )
+    client = LlmClient(load_settings(repo_root=repo_root, local_auth_token="tok"))
+    kwargs = client.build_completion_kwargs("fast", [{"role": "user", "content": "hi"}])
+    assert kwargs["api_base"] == expected_base_url
+    assert kwargs["api_key"] == "sk-official-pin"

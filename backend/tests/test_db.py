@@ -1,8 +1,15 @@
 import sqlite3
 from pathlib import Path
+
 import pytest
+
 from app.core.memory import create_initial_card_state, utc_now_us
-from app.db.engine import immediate_transaction, init_database, open_sqlite_connection
+from app.db.engine import (
+    create_sqlmodel_engine,
+    immediate_transaction,
+    init_database,
+    open_sqlite_connection,
+)
 from app.db.fts import check_vocab_fts_integrity, rebuild_vocab_fts, search_vocab_cards
 
 
@@ -44,7 +51,6 @@ def test_init_database_pragmas_and_strict_tables(tmp_path: Path) -> None:
         assert expected_tables.issubset(tables)
 
         now_us = utc_now_us()
-        # 验证 TEXT PRIMARY KEY NOT NULL 与 STRICT 类型约束
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(
                 """
@@ -62,6 +68,50 @@ def test_init_database_pragmas_and_strict_tables(tmp_path: Path) -> None:
                 """,
                 (now_us, now_us),
             )
+
+
+def test_sqlmodel_engine_configures_each_connection(tmp_path: Path) -> None:
+    engine = create_sqlmodel_engine(tmp_path / "sqlmodel.db")
+    try:
+        with engine.connect() as first, engine.connect() as second:
+            for conn in (first, second):
+                assert conn.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal"
+                assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+                assert conn.exec_driver_sql("PRAGMA busy_timeout").scalar_one() == 5000
+                assert conn.exec_driver_sql("PRAGMA synchronous").scalar_one() == 1
+    finally:
+        engine.dispose()
+
+
+def test_immediate_transaction_rolls_back_on_exception(tmp_path: Path) -> None:
+    db_path = tmp_path / "rollback.db"
+    init_database(db_path)
+    now_us = utc_now_us()
+    with open_sqlite_connection(db_path) as conn:
+        with pytest.raises(sqlite3.IntegrityError):
+            with immediate_transaction(conn):
+                conn.execute(
+                    """
+                    INSERT INTO user_profiles (id, language_key, created_at_us, updated_at_us)
+                    VALUES ('p_en', 'en', ?, ?);
+                    """,
+                    (now_us, now_us),
+                )
+                assert conn.execute("SELECT COUNT(*) FROM user_profiles").fetchone()[0] == 1
+                conn.execute("UPDATE user_profiles SET id = NULL;")
+
+        assert not conn.in_transaction
+        assert conn.execute("SELECT COUNT(*) FROM user_profiles").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("limit", [-1, 0, 201])
+@pytest.mark.parametrize("query", ["coffee", ""])
+def test_vocab_search_rejects_out_of_range_limit(tmp_path: Path, limit: int, query: str) -> None:
+    db_path = tmp_path / "limit.db"
+    init_database(db_path)
+    with open_sqlite_connection(db_path) as conn:
+        with pytest.raises(ValueError, match="limit"):
+            search_vocab_cards(conn, "p_en", query, limit=limit)
 
 
 def test_composite_fk_and_fts5_vacuum_integrity(tmp_path: Path) -> None:
@@ -120,7 +170,6 @@ def test_composite_fk_and_fts5_vacuum_integrity(tmp_path: Path) -> None:
                     ),
                 )
 
-            # 跨画像关联应被复合外键拦截
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(
                     """
@@ -130,7 +179,10 @@ def test_composite_fk_and_fts5_vacuum_integrity(tmp_path: Path) -> None:
                     (now_us,),
                 )
 
-            # 更新一条词卡以触发 vocab_cards_au 并重建 FTS5
+            for field in ("card_pk", "rowid", "_rowid_", "oid"):
+                with pytest.raises(sqlite3.IntegrityError, match=r"vocab_cards\.card_pk is immutable"):
+                    conn.execute(f"UPDATE vocab_cards SET {field} = {field} + 100 WHERE id = 'c_scene';")
+
             conn.execute(
                 """
                 UPDATE vocab_cards
@@ -138,9 +190,24 @@ def test_composite_fk_and_fts5_vacuum_integrity(tmp_path: Path) -> None:
                 WHERE id = 'c_scene';
                 """
             )
+            assert search_vocab_cards(conn, "p_fr", "animée") == []
+            hits = search_vocab_cards(conn, "p_fr", "principale", limit=1)
+            assert [row["id"] for row in hits] == ["c_scene"]
+
+            deleted_rowid = conn.execute(
+                "SELECT card_pk FROM vocab_cards WHERE id = 'c_livre_f';"
+            ).fetchone()[0]
+            assert conn.execute(
+                "SELECT rowid FROM vocab_cards_fts WHERE vocab_cards_fts MATCH 'beurre';"
+            ).fetchone()[0] == deleted_rowid
+            conn.execute("DELETE FROM vocab_cards WHERE id = 'c_livre_f';")
+            assert conn.execute(
+                "SELECT rowid FROM vocab_cards_fts WHERE vocab_cards_fts MATCH 'beurre';"
+            ).fetchall() == []
+            check_vocab_fts_integrity(conn)
             rebuild_vocab_fts(conn)
 
-        # VACUUM 必须在事务外执行，之后校验 FTS5 与 card_pk 一致性
+        # [约束] VACUUM 必须在事务外执行。
         conn.execute("VACUUM;")
         check_vocab_fts_integrity(conn)
 
@@ -150,8 +217,8 @@ def test_composite_fk_and_fts5_vacuum_integrity(tmp_path: Path) -> None:
         scene_hits = search_vocab_cards(conn, "p_fr", "scene")
         assert [row["id"] for row in scene_hits] == ["c_scene"]
 
-        livre_hits = search_vocab_cards(conn, "p_fr", "livre")
-        assert {row["id"] for row in livre_hits} == {"c_livre_m", "c_livre_f"}
+        livre_hits = search_vocab_cards(conn, "p_fr", "livre", limit=200)
+        assert [row["id"] for row in livre_hits] == ["c_livre_m"]
 
         zh_hits = search_vocab_cards(conn, "p_fr", "车站")
         assert [row["id"] for row in zh_hits] == ["c_arret"]
