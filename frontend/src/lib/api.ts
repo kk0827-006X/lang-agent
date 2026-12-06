@@ -1,5 +1,15 @@
 // [导读] 前端与本地 FastAPI 后端通信的统一请求封装，自动携带同源会话 Cookie
 
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
 export interface LlmRouteStatus {
   provider: string | null;
   model: string | null;
@@ -72,14 +82,22 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     const detail = await response.text();
-    throw new Error(`HTTP ${response.status}: ${detail || response.statusText}`);
+    throw new ApiError(
+      response.status,
+      `HTTP ${response.status}: ${detail || response.statusText}`,
+    );
   }
   return (await response.json()) as T;
 }
 
-export function initLocalSession(): Promise<{ authenticated: boolean }> {
+export function initLocalSession(
+  bootstrapToken: string,
+): Promise<{ authenticated: boolean }> {
   return requestJson<{ authenticated: boolean }>("/api/v1/auth/session", {
     method: "POST",
+    headers: {
+      "X-Local-Bootstrap-Token": bootstrapToken,
+    },
   });
 }
 

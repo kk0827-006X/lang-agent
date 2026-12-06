@@ -3,17 +3,26 @@ import {
   BookOpen,
   Brain,
   CheckSquare,
+  KeyRound,
   MessageCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type SubmitEvent } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { MemoryView } from "@/components/views/MemoryView";
 import { ScenesView } from "@/components/views/ScenesView";
 import { SpeakingView } from "@/components/views/SpeakingView";
 import { TodayView } from "@/components/views/TodayView";
 import {
+  ApiError,
   fetchHealth,
   fetchPacks,
   fetchPlugins,
@@ -33,53 +42,95 @@ const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: typeof CheckSquare }>
   { key: "memory", label: "记忆面板", icon: Brain },
 ];
 
+async function fetchBootstrapPayload() {
+  const healthRes = await fetchHealth();
+  const [packsRes, pluginsRes] = await Promise.all([
+    fetchPacks(),
+    fetchPlugins(),
+  ]);
+  return { healthRes, packsRes, pluginsRes };
+}
+
 export function App() {
   const [activeNav, setActiveNav] = useState<NavKey>("today");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [packsData, setPacksData] = useState<PacksResponse | null>(null);
   const [plugins, setPlugins] = useState<PluginsResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [bootstrapToken, setBootstrapToken] = useState("");
+  const [unlocking, setUnlocking] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadBootstrapData = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setAuthError(null);
     try {
-      await initLocalSession();
-      const [healthRes, packsRes, pluginsRes] = await Promise.all([
-        fetchHealth(),
-        fetchPacks(),
-        fetchPlugins(),
-      ]);
+      const { healthRes, packsRes, pluginsRes } = await fetchBootstrapPayload();
       setHealth(healthRes);
       setPacksData(packsRes);
       setPlugins(pluginsRes);
+      setAuthRequired(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "无法连接到本地后端服务");
+      setHealth(null);
+      setPacksData(null);
+      setPlugins(null);
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthRequired(true);
+      } else {
+        setAuthRequired(false);
+        setError(err instanceof Error ? err.message : "无法连接到本地后端服务");
+      }
     } finally {
       setLoading(false);
     }
   }, []);
 
+  const handleUnlock = async (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = bootstrapToken.trim();
+    if (!trimmed) {
+      setAuthError("请输入本地启动凭证");
+      return;
+    }
+    setUnlocking(true);
+    setAuthError(null);
+    try {
+      await initLocalSession(trimmed);
+      setBootstrapToken("");
+      await loadBootstrapData();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "本地会话认证失败");
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        await initLocalSession();
-        const [healthRes, packsRes, pluginsRes] = await Promise.all([
-          fetchHealth(),
-          fetchPacks(),
-          fetchPlugins(),
-        ]);
+        const { healthRes, packsRes, pluginsRes } = await fetchBootstrapPayload();
         if (!cancelled) {
           setHealth(healthRes);
           setPacksData(packsRes);
           setPlugins(pluginsRes);
+          setAuthRequired(false);
           setError(null);
         }
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : "无法连接到本地后端服务");
+          setHealth(null);
+          setPacksData(null);
+          setPlugins(null);
+          if (err instanceof ApiError && err.status === 401) {
+            setAuthRequired(true);
+          } else {
+            setAuthRequired(false);
+            setError(err instanceof Error ? err.message : "无法连接到本地后端服务");
+          }
         }
       } finally {
         if (!cancelled) {
@@ -134,8 +185,12 @@ export function App() {
           <Separator className="mb-3" />
           <div className="flex items-center justify-between px-2 text-xs text-[var(--muted-foreground)]">
             <span>本地后端</span>
-            <Badge variant={health ? "success" : error ? "warning" : "secondary"}>
-              {health ? "已连接" : error ? "未连接" : "连接中"}
+            <Badge
+              variant={
+                health ? "success" : authRequired || error ? "warning" : "secondary"
+              }
+            >
+              {health ? "已连接" : authRequired ? "待解锁" : error ? "未连接" : "连接中"}
             </Badge>
           </div>
         </div>
@@ -155,19 +210,72 @@ export function App() {
             </div>
           )}
 
-          {activeNav === "today" && (
-            <TodayView
-              health={health}
-              plugins={plugins}
-              loading={loading}
-              onRefresh={loadBootstrapData}
-            />
+          {authRequired ? (
+            <Card className="mx-auto mt-8 max-w-lg">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <KeyRound className="h-4 w-4" />
+                  解锁本地会话
+                </CardTitle>
+                <CardDescription>
+                  后端已开启本地凭证校验。请粘贴{" "}
+                  <code className="rounded bg-[var(--muted)] px-1 py-0.5 text-xs">
+                    data/.local_auth_token
+                  </code>{" "}
+                  或{" "}
+                  <code className="rounded bg-[var(--muted)] px-1 py-0.5 text-xs">
+                    LOCAL_AUTH_TOKEN
+                  </code>{" "}
+                  中的令牌建立同源会话。
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <form className="space-y-3" onSubmit={handleUnlock}>
+                  <input
+                    type="password"
+                    value={bootstrapToken}
+                    onChange={(event) => setBootstrapToken(event.target.value)}
+                    placeholder="粘贴本地启动凭证"
+                    autoComplete="off"
+                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-sm outline-none focus:ring-2 focus:ring-stone-400"
+                  />
+                  {authError && (
+                    <p className="text-xs text-amber-700">{authError}</p>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <Button type="submit" size="sm" disabled={unlocking}>
+                      {unlocking ? "验证中..." : "建立本地会话"}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={loadBootstrapData}
+                      disabled={loading}
+                    >
+                      重新检查
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          ) : (
+            <>
+              {activeNav === "today" && (
+                <TodayView
+                  health={health}
+                  plugins={plugins}
+                  loading={loading}
+                  onRefresh={loadBootstrapData}
+                />
+              )}
+              {activeNav === "scenes" && <ScenesView />}
+              {activeNav === "speaking" && (
+                <SpeakingView packs={packsData?.packs ?? []} />
+              )}
+              {activeNav === "memory" && <MemoryView />}
+            </>
           )}
-          {activeNav === "scenes" && <ScenesView />}
-          {activeNav === "speaking" && (
-            <SpeakingView packs={packsData?.packs ?? []} />
-          )}
-          {activeNav === "memory" && <MemoryView />}
         </div>
       </main>
     </div>

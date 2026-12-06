@@ -23,7 +23,7 @@ export function SpeakingView({ packs }: SpeakingViewProps) {
             <Badge variant="secondary">M1.3 接入流式语音</Badge>
           </div>
           <p className="mt-1 text-sm text-[var(--muted-foreground)]">
-            以下情景剧本均已通过后端三关校验并实时加载自 `packs/` 目录。
+            以下情景剧本均已由后端启动校验并加载自 `packs/` 目录。
           </p>
         </div>
         <Badge variant="secondary">
