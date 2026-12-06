@@ -1,6 +1,6 @@
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 
 def _validate_non_blank(value: str) -> str:
@@ -144,6 +144,14 @@ class FrenchLangMetaV1(BaseModel):
     register_contrast: dict[NonBlankText, NonBlankText] | None = None
     verb_group_or_hint: NonBlankText | None = None
 
+    @model_validator(mode="after")
+    def validate_french_metadata(self) -> Self:
+        if self.part_of_speech == "noun" and self.gender not in ("m", "f"):
+            raise ValueError("法语名词必须标注阳性或阴性")
+        if self.register_contrast is not None and not {"formal", "street"} <= self.register_contrast.keys():
+            raise ValueError("法语语域对照必须包含 formal 和 street")
+        return self
+
 
 class EnglishLangMetaV1(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
@@ -152,3 +160,13 @@ class EnglishLangMetaV1(BaseModel):
     ipa_us: NonBlankText | None = None
     ipa_uk: NonBlankText | None = None
     collocations: list[NonBlankText] = Field(default_factory=list)
+    variety_contrast: dict[NonBlankText, NonBlankText] | None = None
+
+    @field_validator("variety_contrast")
+    @classmethod
+    def validate_variety_contrast(
+        cls, value: dict[str, str] | None,
+    ) -> dict[str, str] | None:
+        if value is not None and not {"us", "uk"} <= value.keys():
+            raise ValueError("美英表达对照必须包含 us 和 uk")
+        return value

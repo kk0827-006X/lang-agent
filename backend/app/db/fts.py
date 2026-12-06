@@ -16,6 +16,10 @@ def search_vocab_cards(
     profile_id: str,
     query: str,
     limit: int = 50,
+    *,
+    cursor: int = 0,
+    due_at_us: int | None = None,
+    lookahead: bool = False,
 ) -> list[dict[str, object]]:
     if not 1 <= limit <= 200:
         raise ValueError("limit 必须在 1 到 200 之间")
@@ -27,24 +31,15 @@ def search_vocab_cards(
 
     rows = conn.execute(
         """
-        SELECT
-            vc.card_pk,
-            vc.id,
-            vc.profile_id,
-            vc.term,
-            vc.term_key,
-            vc.sense_key,
-            vc.card_type,
-            vc.meaning_native,
-            vc.example_sentence,
-            vc.example_translation,
-            vc.fsrs_due_at_us,
-            vc.last_review_at_us,
-            vc.mastery_override,
-            vc.version
+        SELECT vc.*
         FROM vocab_cards AS vc
         WHERE vc.profile_id = :profile_id
           AND vc.archived_at_us IS NULL
+          AND vc.card_pk > :cursor
+          AND (
+              :due_at_us IS NULL
+              OR (vc.mastery_override = 'none' AND vc.fsrs_due_at_us <= :due_at_us)
+          )
           AND (
               vc.card_pk IN (
                   SELECT rowid
@@ -60,7 +55,9 @@ def search_vocab_cards(
             "profile_id": profile_id,
             "fts_q": fts_q,
             "raw_q": raw_q,
-            "limit": limit,
+            "cursor": cursor,
+            "due_at_us": due_at_us,
+            "limit": limit + int(lookahead),
         },
     ).fetchall()
     return [dict(row) for row in rows]

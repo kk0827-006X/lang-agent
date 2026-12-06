@@ -1,15 +1,20 @@
 import hmac
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
+from weakref import WeakValueDictionary
 
+from anyio import create_task_group
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import Settings, load_settings
+from app.core.ingestion import IngestionService
+from app.core.jobs import JobRunner
 from app.core.llm import LlmClient
 from app.core.plugin_loader import (
     PackRegistry,
@@ -17,8 +22,10 @@ from app.core.plugin_loader import (
     load_trusted_input_plugins,
 )
 from app.db.engine import create_sqlmodel_engine, init_database
+from app.services import profiles, scenes, vocab
 
 SESSION_COOKIE_NAME = "lang_agent_session"
+MAX_SCENE_REQUEST_BYTES = 12 * 1024 * 1024
 
 
 def _extract_hostname(host_header: str | None) -> str | None:
@@ -96,12 +103,73 @@ def require_local_auth(
     raise HTTPException(status_code=401, detail="未提供有效的本地会话凭证")
 
 
+def _check_scene_content_length(request: Request) -> None:
+    lengths = request.headers.getlist("content-length")
+    if not lengths:
+        return
+    length = lengths[0].strip(" \t")
+    if len(lengths) != 1 or not length.isascii() or not length.isdecimal():
+        raise HTTPException(status_code=400, detail="Content-Length 格式无效")
+    digits = length.lstrip("0") or "0"
+    if len(digits) > len(str(MAX_SCENE_REQUEST_BYTES)) or int(digits) > MAX_SCENE_REQUEST_BYTES:
+        raise HTTPException(status_code=413, detail="场景请求体不得超过 12 MB")
+
+
+def _limit_scene_receive(receive: Receive) -> Receive:
+    received = 0
+
+    async def read_chunk() -> Message:
+        nonlocal received
+        message = await receive()
+        if message["type"] == "http.request":
+            received += len(message.get("body", b""))
+            if received > MAX_SCENE_REQUEST_BYTES:
+                raise HTTPException(status_code=413, detail="场景请求体不得超过 12 MB")
+        return message
+
+    return read_chunk
+
+
+# [约束] 场景上传在框架解析表单前检查凭证与声明长度，读取时继续限制实际字节数。
+class LocalRequestMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
+        settings = _get_settings(request)
+        scene_upload = request.method == "POST" and request.url.path == "/api/v1/scenes"
+        try:
+            hostname = _extract_hostname(request.headers.get("host"))
+            if hostname is None or hostname not in settings.allowed_hosts:
+                raise HTTPException(status_code=403, detail="禁止访问的 Host")
+            origin = request.headers.get("origin")
+            if origin is not None and origin not in settings.allowed_origins:
+                raise HTTPException(status_code=403, detail="禁止访问的 Origin")
+            if scene_upload:
+                require_local_auth(request, settings)
+                _check_scene_content_length(request)
+        except HTTPException as exc:
+            response = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            await response(scope, receive, send)
+            return
+
+        if scene_upload:
+            receive = _limit_scene_receive(receive)
+        await self.app(scope, receive, send)
+
+
 # [导读] FastAPI 应用工厂：在启动阶段装配数据库、语种包、输入插件和模型路由客户端
 def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         resolved_settings = settings if settings is not None else load_settings()
         db_info = init_database(resolved_settings.db_path)
+        profiles.ensure_default_profiles(resolved_settings.db_path)
         pack_registry = load_packs(resolved_settings.packs_dir)
         input_plugins = load_trusted_input_plugins(resolved_settings.trusted_input_plugins)
         llm_client = LlmClient(resolved_settings)
@@ -115,7 +183,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app_instance.state.pack_registry = pack_registry
             app_instance.state.input_plugins = input_plugins
             app_instance.state.llm_client = llm_client
-            yield
+            app_instance.state.onboarding_locks = WeakValueDictionary()
+            app_instance.state.ingestion_service = IngestionService(resolved_settings.db_path, resolved_settings.data_dir)
+            async with create_task_group() as tasks:
+                job_runner = JobRunner(resolved_settings, llm_client, pack_registry, tasks)
+                app_instance.state.job_runner = job_runner
+                try:
+                    await job_runner.resume_queued()
+                    yield
+                finally:
+                    tasks.cancel_scope.cancel()
         finally:
             engine.dispose()
 
@@ -124,22 +201,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
-    # [约束] 仅放行本地回环 Host 与白名单 Origin，防止网页跨站请求本地 Agent 接口
-    @app.middleware("http")
-    async def verify_loopback_origin(
-        request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
-    ) -> Response:
-        request_settings = _get_settings(request)
-        hostname = _extract_hostname(request.headers.get("host"))
-        if hostname is None or hostname not in request_settings.allowed_hosts:
-            return JSONResponse(status_code=403, content={"detail": "禁止访问的 Host"})
-
-        origin = request.headers.get("origin")
-        if origin is not None and origin not in request_settings.allowed_origins:
-            return JSONResponse(status_code=403, content={"detail": "禁止访问的 Origin"})
-
-        return await call_next(request)
+    app.add_middleware(LocalRequestMiddleware)
 
     @app.post("/api/v1/auth/session")
     def create_local_session(
@@ -232,6 +294,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 for plugin in input_plugins.values()
             ],
         }
+
+    api_dependencies = [Depends(require_local_auth)]
+    app.include_router(profiles.router, prefix="/api/v1", dependencies=api_dependencies)
+    app.include_router(scenes.router, prefix="/api/v1", dependencies=api_dependencies)
+    app.include_router(vocab.router, prefix="/api/v1", dependencies=api_dependencies)
 
     return app
 
