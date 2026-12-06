@@ -26,10 +26,13 @@ import {
   fetchHealth,
   fetchPacks,
   fetchPlugins,
+  fetchProfiles,
   initLocalSession,
   type HealthResponse,
+  type OnboardingEvaluation,
   type PacksResponse,
   type PluginsResponse,
+  type UserProfile,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -44,11 +47,12 @@ const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: typeof CheckSquare }>
 
 async function fetchBootstrapPayload() {
   const healthRes = await fetchHealth();
-  const [packsRes, pluginsRes] = await Promise.all([
+  const [packsRes, pluginsRes, profilesRes] = await Promise.all([
     fetchPacks(),
     fetchPlugins(),
+    fetchProfiles(),
   ]);
-  return { healthRes, packsRes, pluginsRes };
+  return { healthRes, packsRes, pluginsRes, profilesRes };
 }
 
 export function App() {
@@ -56,6 +60,11 @@ export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [packsData, setPacksData] = useState<PacksResponse | null>(null);
   const [plugins, setPlugins] = useState<PluginsResponse | null>(null);
+  const [profiles, setProfiles] = useState<UserProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string>("profile_en");
+  const [evaluations, setEvaluations] = useState<
+    Record<string, OnboardingEvaluation>
+  >({});
   const [loading, setLoading] = useState(true);
   const [authRequired, setAuthRequired] = useState(false);
   const [bootstrapToken, setBootstrapToken] = useState("");
@@ -63,20 +72,34 @@ export function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const applyBootstrap = useCallback(
+    (payload: Awaited<ReturnType<typeof fetchBootstrapPayload>>) => {
+      setHealth(payload.healthRes);
+      setPacksData(payload.packsRes);
+      setPlugins(payload.pluginsRes);
+      setProfiles(payload.profilesRes);
+      setActiveProfileId((prev) =>
+        payload.profilesRes.some((item) => item.id === prev)
+          ? prev
+          : (payload.profilesRes[0]?.id ?? prev),
+      );
+      setAuthRequired(false);
+    },
+    [],
+  );
+
   const loadBootstrapData = useCallback(async () => {
     setLoading(true);
     setError(null);
     setAuthError(null);
     try {
-      const { healthRes, packsRes, pluginsRes } = await fetchBootstrapPayload();
-      setHealth(healthRes);
-      setPacksData(packsRes);
-      setPlugins(pluginsRes);
-      setAuthRequired(false);
+      const payload = await fetchBootstrapPayload();
+      applyBootstrap(payload);
     } catch (err) {
       setHealth(null);
       setPacksData(null);
       setPlugins(null);
+      setProfiles([]);
       if (err instanceof ApiError && err.status === 401) {
         setAuthRequired(true);
       } else {
@@ -86,7 +109,7 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyBootstrap]);
 
   const handleUnlock = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -108,16 +131,28 @@ export function App() {
     }
   };
 
+  const handleProfileUpdated = useCallback(
+    (updatedProfile: UserProfile, evaluation?: OnboardingEvaluation) => {
+      setProfiles((prev) =>
+        prev.map((item) => (item.id === updatedProfile.id ? updatedProfile : item)),
+      );
+      if (evaluation) {
+        setEvaluations((prev) => ({
+          ...prev,
+          [updatedProfile.id]: evaluation,
+        }));
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        const { healthRes, packsRes, pluginsRes } = await fetchBootstrapPayload();
+        const payload = await fetchBootstrapPayload();
         if (!cancelled) {
-          setHealth(healthRes);
-          setPacksData(packsRes);
-          setPlugins(pluginsRes);
-          setAuthRequired(false);
+          applyBootstrap(payload);
           setError(null);
         }
       } catch (err) {
@@ -125,6 +160,7 @@ export function App() {
           setHealth(null);
           setPacksData(null);
           setPlugins(null);
+          setProfiles([]);
           if (err instanceof ApiError && err.status === 401) {
             setAuthRequired(true);
           } else {
@@ -141,7 +177,10 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [applyBootstrap]);
+
+  const activeProfile =
+    profiles.find((item) => item.id === activeProfileId) ?? profiles[0] ?? null;
 
   return (
     <div className="flex min-h-screen bg-[var(--background)] text-[var(--foreground)]">
@@ -149,12 +188,38 @@ export function App() {
         <div className="px-2 py-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-base font-semibold tracking-tight">Lang-Agent</span>
-            <Badge variant="secondary">M1.1</Badge>
+            <Badge variant="secondary">M1.2</Badge>
           </div>
           <p className="mt-1 text-xs text-[var(--muted-foreground)]">
             英语 / 法语自主听说闭环
           </p>
         </div>
+
+        {profiles.length > 0 && (
+          <div className="mt-3 px-1">
+            <div className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1">
+              {profiles.map((profile) => {
+                const selected = profile.id === activeProfile?.id;
+                return (
+                  <button
+                    key={profile.id}
+                    type="button"
+                    onClick={() => setActiveProfileId(profile.id)}
+                    className={cn(
+                      "rounded-md px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                      selected
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                    )}
+                  >
+                    {profile.language_key === "en" ? "英语 EN" : "法语 FR"} ·{" "}
+                    {profile.cefr_level}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <Separator className="my-4" />
 
@@ -197,7 +262,7 @@ export function App() {
       </aside>
 
       <main className="flex-1 overflow-y-auto px-8 py-8">
-        <div className="mx-auto max-w-4xl space-y-6">
+        <div className="mx-auto max-w-5xl space-y-6">
           {error && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
               <div className="flex items-center gap-2">
@@ -263,13 +328,28 @@ export function App() {
             <>
               {activeNav === "today" && (
                 <TodayView
+                  key={activeProfile?.id ?? "none"}
                   health={health}
                   plugins={plugins}
+                  profile={activeProfile}
+                  lastEvaluation={
+                    activeProfile
+                      ? (evaluations[activeProfile.id] ??
+                        activeProfile.last_evaluation)
+                      : null
+                  }
                   loading={loading}
                   onRefresh={loadBootstrapData}
+                  onProfileUpdated={handleProfileUpdated}
+                  onGoScenes={() => setActiveNav("scenes")}
                 />
               )}
-              {activeNav === "scenes" && <ScenesView />}
+              {activeNav === "scenes" && (
+                <ScenesView
+                  key={activeProfile?.id ?? "none"}
+                  profile={activeProfile}
+                />
+              )}
               {activeNav === "speaking" && (
                 <SpeakingView packs={packsData?.packs ?? []} />
               )}
